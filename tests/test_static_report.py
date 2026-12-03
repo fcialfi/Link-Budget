@@ -237,3 +237,13 @@ def test_report_shows_project_name(tmp_path, monkeypatch, budget):
     static_report.build_static_report_pdf(str(path), budget, EXTRA_INFO, context)
     data = path.read_bytes()
     assert b"PROJECT: AWS" in data
+
+
+def test_constraints_and_legend(budget):
+    context = static_report.ReportContext(title="T", direction="Downlink", station="G", elevation_deg=5.0,
+                                          link_availability_pct=99.9, orbit_epoch="2026-12-03 00:00 UTC (TLE)")
+    rows = dict(static_report.constraint_rows(budget, {"required_margin_db": 3.0}, context))
+    assert rows["Orbit epoch"].startswith("2026-12-03") and rows["Ground station"] == "G"
+    assert "does not depend on time" in rows["Analysis period"]
+    terms = [t for t, _ in static_report.legend_rows(0.1, tolerances=True, pfd=False)]
+    assert "Data Recovery Margin" in terms and "PDF" in terms and "PFD Margin" not in terms

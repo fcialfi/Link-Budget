@@ -482,6 +482,64 @@ class ReportContext:
     project: str = ""
     # Version of the tool that made the report, shown in the page footer.
     app_version: str = ""
+    # Orbit epoch (text) of the satellite, for reference: the static budget itself does not depend on time.
+    orbit_epoch: str = ""
+    # Period analysed, when the budget comes from one (empty: one fixed geometry, independent of time).
+    analysis_period: str = ""
+
+
+def constraint_rows(budget: Dict[str, Any], extra_info: Dict[str, Any], context: "ReportContext") -> List[Tuple[str, str]]:
+    """(name, value) of what the budget is computed for and the requirements it is checked against."""
+
+    rows: List[Tuple[str, str]] = [("Ground station", context.station)]
+    geometry = f"elevation {context.elevation_deg:g}°"
+    if "slant_range_km" in budget:
+        geometry += f", slant range {budget['slant_range_km']:.1f} km"
+    rows.append(("Geometry", geometry + " (one fixed geometry, circular orbit over a spherical Earth)"))
+    if context.orbit_epoch:
+        rows.append(("Orbit epoch", context.orbit_epoch))
+    rows.append(("Analysis period", context.analysis_period
+                 or "none: the static budget does not depend on time (no orbit propagation)"))
+    rain_p = rain_percentage(context.link_availability_pct)
+    rows.append(("Weather", f"link availability {context.link_availability_pct:g} %: rain fade exceeded "
+                            f"{rain_p:g} % of the time (ITU-R P.618)"))
+    if "required_ebno_db" in budget:
+        rows.append(("Required Eb/No", f"{budget['required_ebno_db']:g} dB"))
+    required_margin = extra_info.get("required_margin_db")
+    if required_margin is not None:
+        rows.append(("Required margin", f"Data Recovery Margin at least {required_margin:g} dB"))
+    rows.append(("Statistical margins", "MEAN – 3σ and Worst Case RSS at least 0 dB"))
+    if pfd_applicable(extra_info) and "pfd_limit_dbw_m2_4khz" in budget:
+        rows.append(("PFD limit", f"{budget['pfd_limit_dbw_m2_4khz']:g} dBW/m²/4kHz at this elevation"))
+    return rows
+
+
+def legend_rows(rain_p: float, tolerances: bool, pfd: bool) -> List[Tuple[str, str]]:
+    """(term, meaning) of the columns and key figures of the report."""
+
+    rows = [
+        ("Clear Sky", "gas absorption only."),
+        (f"Rain Faded (p = {rain_p:g}%)", "gas, cloud and rain attenuation (and scintillation when enabled) "
+                                          f"exceeded for {rain_p:g} % of the time, ITU-R P.618."),
+        ("Requirement", "the value the key result must reach."),
+        ("Status", "PASS when the requirement is met in both conditions, FAIL otherwise."),
+        ("Received Eb/No", "energy per bit over noise density at the receiver, referred to the transfer frame "
+                           "bit rate."),
+        ("Data Recovery Margin", "received Eb/No minus the required Eb/No."),
+        ("MEAN – 3σ", "mean of the margin minus three standard deviations, from the tolerances of the "
+                      "parameters (independent contributors)."),
+        ("Worst Case RSS", "nominal margin minus the root sum square of the adverse tolerances."),
+    ]
+    if tolerances:
+        rows += [
+            ("Nominal / Favourable / Adverse", "value with the tolerances at zero, all at their favourable "
+                                               "limit, all at their adverse limit."),
+            ("Mean / Variance", "statistical mean and variance of the parameter from its tolerances and PDF."),
+            ("PDF", "distribution of the tolerance: TRI triangular, UNI uniform, GAU Gaussian (limits at ±3σ)."),
+        ]
+    if pfd:
+        rows.append(("PFD Margin", "PFD limit minus the PFD in 4 kHz; it must be at least 0 dB."))
+    return rows
 
 
 # Colours matching the application's MATLAB-like theme.
@@ -704,8 +762,19 @@ def build_static_report_pdf(
     story.append(Paragraph(_rich(subtitle), styles["subtitle"]))
     story.append(Spacer(1, 3 * mm))
 
-    # ---- Summary -----------------------------------------------------------
+    # ---- Constraints -------------------------------------------------------
     rain_p = rain_percentage(context.link_availability_pct)
+
+    def name_value_table(rows) -> Table:
+        t = Table([[P(k, "cell_bold"), P(v)] for k, v in rows], colWidths=[content_w * 0.24, content_w * 0.76])
+        t.setStyle(TableStyle(base_table_style(header_rows=0)
+                              + [("BACKGROUND", (0, 0), (0, -1), color(_HEAD_BG))]))
+        return t
+
+    story.append(KeepTogether([Paragraph("Constraints", styles["h1"]),
+                               name_value_table(constraint_rows(budget, extra_info, context))]))
+
+    # ---- Summary -----------------------------------------------------------
 
     summary_data = [[P("Key result", "head"), P("Clear Sky", "head_right"),
                      P(f"Rain Faded (p = {rain_p:g}%)", "head_right"), P("Requirement", "head"), P("Status", "head")]]
@@ -844,6 +913,13 @@ def build_static_report_pdf(
             Spacer(1, 2 * mm),
             table,
         ]))
+
+    # ---- Legend ------------------------------------------------------------
+    legend = legend_rows(rain_p, bool(tol_rows), bool(pfd))
+    story.append(KeepTogether(
+        [Paragraph("Legend", styles["h1"])]
+        + [Paragraph(f"<b>{_rich(term)}</b>: {_rich(text)}", styles["small"]) for term, text in legend]
+    ))
 
     # ---- Method ------------------------------------------------------------
     method = [
