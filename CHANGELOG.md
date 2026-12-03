@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Show Constellation: the ground tracks are drawn over a world map (land masses of Natural Earth 1:110m, public domain, in assets/world_land.json; packaged with the other assets).
 - Orbit & Passes: Simultaneous with station: a second station (e.g. the one the satellite dumps to) and the elevation above which it counts there (e.g. 3°, above which the satellite transmits to it; empty: the Min Elevation); the contact table gives the minutes of each contact during which the satellite sees both stations, and that common window; with Analyse the common minutes only, the contacts, plots, tables and link budgets cover only those common minutes.
 - ground_stations.csv: TSS Tromso, Tromsø Satellite Station (69.6625° N, 18.9408° E, 100 m).
 - PFD limit and margin no longer shown as columns of the contact and pass tables (still in the exported CSV): a pass, or a sample, above the limit is red, and hovering the contact row says by how much.

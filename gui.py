@@ -81,6 +81,30 @@ def _asset_path(name: str) -> str | None:
     return path if os.path.isfile(path) else None
 
 
+WORLD_LAND_FILE = "world_land.json"  # Natural Earth 1:110m land polygons (public domain)
+
+
+def _draw_world_map(ax) -> None:
+    """Land masses of assets/world_land.json as the background of a longitude/latitude plot.
+
+    Nothing is drawn when the file is missing or unreadable: the plot keeps
+    its plain background.
+    """
+
+    path = _asset_path(WORLD_LAND_FILE)
+    if path is None:
+        return
+    try:
+        with open(path, encoding="utf-8") as handle:
+            rings = json.load(handle)["rings"]
+    except (OSError, ValueError, KeyError):
+        return
+    ax.set_facecolor("#DCEBF5")  # sea
+    for ring in rings:
+        lon, lat = zip(*ring)
+        ax.fill(lon, lat, facecolor="#F2EFE6", edgecolor="#A9A493", linewidth=0.4, zorder=0)
+
+
 def _load_image(name: str, master=None) -> "tk.PhotoImage | None":
     """An assets/ PNG as a Tk image, or None when missing or unreadable.
 
@@ -2211,6 +2235,7 @@ class LinkBudgetApp:
         ts = link_core.load.timescale()
         times = ts.utc(epoch.year, epoch.month, epoch.day, 0, np.arange(0, 100, 0.5))
         fig, (ax_map, ax_phase) = plt.subplots(1, 2, figsize=(11, 4.6), gridspec_kw={"width_ratios": [2.2, 1]})
+        _draw_world_map(ax_map)
         colors = list(MATLAB_COLORS.values())
         plane_order = list(dict.fromkeys(name.rsplit(" ", 2)[-2] for name, _lines in satellites))
         for k, (name, lines) in enumerate(satellites):
