@@ -212,3 +212,20 @@ def test_interference_lowers_ebno_by_its_degradation(params):
     assert row["Interference I0 (dBm/Hz)"] == pytest.approx(row["GS Gain to Interferer (dBi)"] - 147.9 - 22.0, abs=0.02)
     # Low in the interferer's direction the degradation is larger than high up.
     assert hit.loc[seen, "Interference (dB)"].iloc[0] > hit.loc[seen, "Interference (dB)"].min()
+
+
+def test_interference_polarisation_loss(params):
+    link = link_core.link_inputs_from_parameters(dict(params, sun_noise=False))
+    base = dict(az_deg=180.0, el_deg=0.0, i0_dbm_hz=-147.9, peak_gain_dbi=32.0, rejection_db=22.0)
+    frames = {}
+    for key, extra in (("none", {}), ("linear", {"polarisation_loss_db": 3.0}),
+                       ("main", {"polarisation_loss_db": 3.0, "polarisation_main_lobe_only": True})):
+        analysis = link_core.PassAnalysis(TLE, SVALBARD, link, interference=link_core.Interference(**base, **extra))
+        frames[key] = analysis.day(DAY, budget="visible")
+    seen = frames["none"]["Visible"]
+    i0 = {key: frame.loc[seen, "Interference I0 (dBm/Hz)"] for key, frame in frames.items()}
+    assert np.allclose(i0["none"] - i0["linear"], 3.0, atol=0.011)
+    edge = calculations.s465_main_lobe_edge_deg(32.0, SVALBARD.d_gs, link.freq_ghz)
+    outside = frames["main"].loc[seen, "Interferer Separation (°)"] >= edge
+    assert outside.any()
+    assert np.allclose(i0["main"][outside], i0["none"][outside], atol=0.011)

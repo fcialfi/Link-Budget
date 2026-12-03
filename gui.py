@@ -920,6 +920,13 @@ class _ContactTable(ttk.Frame):
 
 
 NO_PASS_SELECTED = "none (run Start/Refresh Analysis)"
+# Polarisation of an interferer against a circularly polarised downlink: (choice, loss dB; None: typed).
+INTERFERER_POLARISATIONS = (
+    ("Linear (into circular: 3 dB)", 3.0),
+    ("Same circular sense (0 dB)", 0.0),
+    ("Opposite circular sense (type the XPD)", None),
+    ("Other (type the loss)", None),
+)
 SIM_NONE = "(none)"  # no station for 'Simultaneous with station'
 # Satellite antenna pattern loaded at startup (next to the executable, in the
 # working directory or next to the source), like tle.txt and parameters.json.
@@ -4148,6 +4155,38 @@ class LinkBudgetApp:
             entry.bind("<Return>", lambda _e: self._interference_changed(), add="+")
             _add_tooltip(entry, tip)
             self.interference_entries[key] = entry
+        polarisation = ttk.Frame(frame)
+        polarisation.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(polarisation, text="Interferer polarisation").pack(side=tk.LEFT, padx=(0, 6))
+        self.interference_pol_var = tk.StringVar(value=INTERFERER_POLARISATIONS[0][0])
+        pol_combo = ttk.Combobox(polarisation, textvariable=self.interference_pol_var, state="readonly", width=34,
+                                 values=[name for name, _loss in INTERFERER_POLARISATIONS])
+        pol_combo.pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(polarisation, text="Pol. loss [dB]").pack(side=tk.LEFT, padx=(0, 4))
+        self.interference_pol_loss = ttk.Entry(polarisation, width=6)
+        self.interference_pol_loss.insert(0, f"{INTERFERER_POLARISATIONS[0][1]:g}")
+        self.interference_pol_loss.pack(side=tk.LEFT, padx=(0, 12))
+        self.interference_pol_loss.bind("<Return>", lambda _e: self._interference_changed(), add="+")
+
+        def _pol_chosen(_event=None):
+            loss = dict(INTERFERER_POLARISATIONS)[self.interference_pol_var.get()]
+            if loss is not None:
+                self.interference_pol_loss.delete(0, tk.END)
+                self.interference_pol_loss.insert(0, f"{loss:g}")
+            self._interference_changed()
+
+        pol_combo.bind("<<ComboboxSelected>>", _pol_chosen)
+        self.interference_pol_main_var = tk.BooleanVar(value=False)
+        main_only = ttk.Checkbutton(polarisation, text="only in the main lobe", variable=self.interference_pol_main_var,
+                                    command=self._interference_changed)
+        main_only.pack(side=tk.LEFT)
+        _add_tooltip(pol_combo, "Polarisation of the interferer against the station's (e.g. RHCP downlink). A "
+                                "linear emitter into a circular antenna loses 3 dB (about 2 to 3 dB with an axial "
+                                "ratio of 1–2 dB, depending on the orientation); the same circular sense 0 dB; the "
+                                "opposite sense the cross-polar discrimination of the antenna. 'Other': type the loss.")
+        _add_tooltip(main_only, "Apply the polarisation loss only within the main lobe of the ground antenna: in the "
+                                "side lobes the polarisation of a dish is not controlled, so the conservative choice is "
+                                "no polarisation loss there.")
         self.interference_level_var = tk.StringVar(value="")
         ttk.Label(frame, textvariable=self.interference_level_var, foreground=PALETTE["text_muted"],
                   wraplength=760, justify="left").pack(anchor="w")
@@ -4192,14 +4231,18 @@ class LinkBudgetApp:
             i0 = float(texts["i0"])
             rejection = float(texts["rejection"] or 0.0)
             n0 = float(texts["n0"]) if texts["n0"] else None
+            pol = float(self.interference_pol_loss.get().strip() or 0.0)
         except ValueError:
-            raise ValueError("Interference: I0, rejection and N0 must be numbers.") from None
+            raise ValueError("Interference: I0, rejection, N0 and polarisation loss must be numbers.") from None
+        main_only = self.interference_pol_main_var.get()
         _diameter, _freq, peak, _source = self._ground_antenna()
         self.interference_level_var.set(
             f"Added to the DL budget: I0 at the receiver = {i0:g} dBm/Hz + S.465 gain towards the interferer "
-            f"(Gmax {peak:.1f} dBi) - {rejection:g} dB rejection, against "
+            f"(Gmax {peak:.1f} dBi) - {rejection:g} dB rejection"
+            + (f" - {pol:g} dB polarisation" + (" (main lobe only)" if main_only else "") if pol else "")
+            + ", against "
             + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys, Tsys = Gmax - G/T."))
-        return link_core.Interference(az, el, i0, peak, rejection, n0)
+        return link_core.Interference(az, el, i0, peak, rejection, n0, pol, main_only)
 
     def _show_interferer_changed(self) -> None:
         self._draw_skyplot()
