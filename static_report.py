@@ -755,9 +755,11 @@ def build_static_report_pdf(
     if info:
         input_groups.append(("Derived Parameters", info))
     if input_groups:
-        story.extend(heading("Input and Derived Parameters"))
+        title_block = heading("Input and Derived Parameters")
         data: list = []
-        style = base_table_style(header_rows=0)
+        # A little tighter than the other tables, so that a long list still fits on one page.
+        style = base_table_style(header_rows=0) + [("TOPPADDING", (0, 0), (-1, -1), 2),
+                                                   ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]
         for title, items in input_groups:
             style.append(("SPAN", (0, len(data)), (-1, len(data))))
             style.append(("BACKGROUND", (0, len(data)), (-1, len(data)), color(_GROUP_BG)))
@@ -767,10 +769,12 @@ def build_static_report_pdf(
                 data.append([P(pair[0][0]), P(pair[0][1], "cell_bold"), P(pair[1][0]), P(pair[1][1], "cell_bold")])
         table = Table(data, colWidths=[content_w * f for f in (0.33, 0.17, 0.33, 0.17)])
         table.setStyle(TableStyle(style))
-        story.append(table)
+        # Whole on one page with its title when it fits (split only when longer than a page).
+        story.append(title_block[0])
+        story.append(KeepTogether(title_block[1:] + [table]))
 
     # ---- Link budget -------------------------------------------------------
-    story.extend(heading("Link Budget"))
+    title_block = heading("Link Budget")
     data = [[P("Parameter", "head"), P("Clear Sky", "head_right"), P(f"Rain Faded (p = {rain_p:g}%)", "head_right")]]
     style = base_table_style()
     current_group = None
@@ -792,13 +796,12 @@ def build_static_report_pdf(
         data.append(cells)
     table = Table(data, colWidths=[content_w * f for f in (0.52, 0.22, 0.26)], repeatRows=1)
     table.setStyle(TableStyle(style))
-    story.append(table)
-    story.append(Spacer(1, 1.5 * mm))
-    story.append(Paragraph(
+    story.append(title_block[0])
+    story.append(KeepTogether(title_block[1:] + [table, Spacer(1, 1.5 * mm), Paragraph(
         _rich("Clear Sky: gas absorption only. Rain Faded: gas, cloud and rain attenuation (and "
               "scintillation when enabled) exceeded for p% of the time, ITU-R P.618."),
         styles["small"],
-    ))
+    )]))
 
     # ---- PFD ---------------------------------------------------------------
     pfd = pfd_rows(budget, extra_info) if pfd_applicable(extra_info) else []
