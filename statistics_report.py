@@ -36,14 +36,73 @@ class StatisticsReportContext:
 INTERFERENCE_HEAD = ["Satellite", "Start (UTC)", "End", "Max El [°]", "Min sep. [°]", "Max degr. [dB]",
                      "Usable w/o [min]", "Usable with [min]", "Lost [min]", "Min margin w/o / with [dB]"]
 
+# The parts of the report that can be chosen (key, title), in their order in the report.
+SECTIONS = (
+    ("summary", "Summary"),
+    ("inputs", "Inputs"),
+    ("plots", "Plots"),
+    ("interference", "Interference"),
+    ("stations", "Per Station"),
+    ("satellites", "Per Satellite"),
+    ("days", "Per Day"),
+    ("passes", "Per Pass"),
+)
+ALL_SECTIONS = frozenset(key for key, _title in SECTIONS)
+
+
+def report_tables(result, context: "StatisticsReportContext") -> list:
+    """The tables of the report, in order: dicts with key, title, note, head, rows, widths (fractions of the
+    page width, for the PDF) and left_cols (left-aligned columns). Shared by the PDF and the HTML reports."""
+
+    tables = []
+    if context.interference_note or context.interference_rows:
+        tables.append(dict(key="interference", title="Interference", note=context.interference_note,
+                           head=INTERFERENCE_HEAD, rows=context.interference_rows,
+                           widths=[0.09, 0.19, 0.09, 0.07, 0.07, 0.08, 0.09, 0.09, 0.07, 0.16], left_cols=3))
+    if getattr(result, "stations", None):
+        tables.append(dict(
+            key="stations", title="Per Station", note="",
+            head=["Station", "Antennas", "Served [min/day]", "Volume [MB/day]", "Busy [%]", "Contention [min/day]"],
+            rows=[[s["station"], str(s.get("antennas", 1)), _num(s["served_min_per_day"]),
+                   _num(s["downloaded_mb_per_day"], 0), _num(s["busy_pct"]), _num(s["contention_min_per_day"])]
+                  for s in result.stations],
+            widths=[0.22, 0.12, 0.17, 0.17, 0.12, 0.2], left_cols=1))
+    if getattr(result, "satellites", None):
+        tables.append(dict(
+            key="satellites", title="Per Satellite", note="",
+            head=["Satellite", "Served [min/day]", "Conflicts [min/day]", "Volume [MB/day]", "Max on board [MB]",
+                  "Latency mean/max [min]", "Within req. [%]"],
+            rows=[[s["satellite"], _num(s["served_min_per_day"]), _num(s["conflict_min_per_day"]),
+                   _num(s["downloaded_mb_per_day"], 0), _num(s.get("max_on_board_mb"), 0),
+                   f"{_num(s.get('mean_latency_min'))} / {_num(s.get('max_latency_min'))}",
+                   _num(s.get("latency_within_pct"))] for s in result.satellites],
+            widths=[0.22, 0.12, 0.13, 0.12, 0.13, 0.16, 0.12], left_cols=1))
+    tables.append(dict(
+        key="days", title="Per Day", note="",
+        head=["Date", "Contacts", "Contact [min]", "Usable [min]", "Capacity [MB]", "Downloaded [MB]",
+              "Max gap [min]", "On board [MB]"],
+        rows=[[str(d.date), str(d.contacts), _num(d.contact_min), _num(d.usable_min), _num(d.capacity_mb, 0),
+               _num(d.downloaded_mb, 0), _num(d.max_gap_min), _num(d.on_board_mb, 0)] for d in result.days],
+        widths=[0.14, 0.1, 0.12, 0.12, 0.12, 0.14, 0.13, 0.13], left_cols=1))
+    tables.append(dict(
+        key="passes", title="Per Pass", note="",
+        head=["Start (UTC)", "End", "Stations", "Max El [°]", "Contact [min]", "Usable [min]", "Volume [MB]",
+              "Min margin [dB]"],
+        rows=[[f"{p.start:%Y-%m-%d %H:%M:%S}", f"{p.end:%H:%M:%S}", p.stations, _num(p.max_elevation_deg),
+               _num(p.contact_min), _num(p.usable_min), _num(p.downloaded_mb, 1), _num(p.min_margin_db, 2)]
+              for p in result.passes],
+        widths=[0.17, 0.09, 0.27, 0.08, 0.09, 0.09, 0.11, 0.1], left_cols=3))
+    return tables
+
 
 def _num(value, digits: int = 1) -> str:
     return "–" if value is None else f"{value:.{digits}f}"
 
 
 def build_statistics_report_pdf(file_path: str, result, context: StatisticsReportContext,
-                                max_pass_rows: int = 400) -> None:
-    """Write an A4 PDF: verdict, settings, summary, plots and the tables of ``result``."""
+                                max_pass_rows: int = 400, sections=None) -> None:
+    """Write an A4 PDF: verdict, settings, summary, plots and the tables of ``result``; only ``sections``
+    (keys of :data:`SECTIONS`; None: all)."""
 
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
@@ -54,6 +113,7 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
         CondPageBreak, Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
     )
 
+    sections = ALL_SECTIONS if sections is None else frozenset(sections)
     generated_at = context.generated_at or datetime.now(timezone.utc)
     page_w, _page_h = A4
     margin_x = 18 * mm
@@ -120,32 +180,33 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
     story.append(Spacer(1, 3 * mm))
 
     # ---- Verdict on the latency requirement --------------------------------
-    story.append(Paragraph("Summary", styles["h1"]))
-    if "latency_requirement_min" in summary:
-        ok = summary.get("latency_requirement_met")
-        text = (
-            f"{summary['latency_within_pct']:.1f} % of the data on ground within "
-            f"{summary['latency_requirement_min']:g} min (required: {summary['latency_requirement_pct']:g} %); "
-            f"{summary['latency_requirement_pct']:g} % of the data within "
-            f"{summary['latency_at_required_pct_min']:.1f} min."
-        )
-        verdict = (f'<font color="{_PASS}">Latency requirement met:</font> ' if ok
-                   else f'<font color="{_FAIL}">Latency requirement not met:</font> ') + _rich(text)
-        story.append(Paragraph(verdict, styles["verdict"]))
-        story.append(Spacer(1, 2 * mm))
-    # The window separates the figures of a line with wide spaces: one item per line here.
-    for line in context.summary_lines:
-        for item in (part.strip() for part in line.split("    ")):
-            if item:
-                story.append(Paragraph("• " + _rich(item), styles["body"]))
+    if "summary" in sections:
+        story.append(Paragraph("Summary", styles["h1"]))
+        if "latency_requirement_min" in summary:
+            ok = summary.get("latency_requirement_met")
+            text = (
+                f"{summary['latency_within_pct']:.1f} % of the data on ground within "
+                f"{summary['latency_requirement_min']:g} min (required: {summary['latency_requirement_pct']:g} %); "
+                f"{summary['latency_requirement_pct']:g} % of the data within "
+                f"{summary['latency_at_required_pct_min']:.1f} min."
+            )
+            verdict = (f'<font color="{_PASS}">Latency requirement met:</font> ' if ok
+                       else f'<font color="{_FAIL}">Latency requirement not met:</font> ') + _rich(text)
+            story.append(Paragraph(verdict, styles["verdict"]))
+            story.append(Spacer(1, 2 * mm))
+        # The window separates the figures of a line with wide spaces: one item per line here.
+        for line in context.summary_lines:
+            for item in (part.strip() for part in line.split("    ")):
+                if item:
+                    story.append(Paragraph("• " + _rich(item), styles["body"]))
 
     # ---- Settings ----------------------------------------------------------
-    if context.settings:
+    if context.settings and "inputs" in sections:
         story += section("Inputs", table(["Input", "Value"], [[k, v] for k, v in context.settings], [0.4, 0.6],
                                          left_cols=2))
 
     # ---- Plots -------------------------------------------------------------
-    if context.figure_png:
+    if context.figure_png and "plots" in sections:
         from reportlab.lib.utils import ImageReader
 
         width, height = ImageReader(context.figure_png).getSize()
@@ -155,56 +216,20 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
         ]))
 
     # ---- Tables ------------------------------------------------------------
-    if context.interference_note or context.interference_rows:
-        flowables = [Paragraph(_rich(context.interference_note), styles["small"]), Spacer(1, 1.5 * mm)]
-        if context.interference_rows:
-            flowables.append(table(INTERFERENCE_HEAD, context.interference_rows,
-                                   [0.09, 0.19, 0.09, 0.07, 0.07, 0.08, 0.09, 0.09, 0.07, 0.16], left_cols=3))
-        story += section("Interference", *flowables)
-    if getattr(result, "stations", None):
-        story += section("Per Station", table(
-            ["Station", "Antennas", "Served [min/day]", "Volume [MB/day]", "Busy [%]", "Contention [min/day]"],
-            [[s["station"], str(s.get("antennas", 1)), _num(s["served_min_per_day"]),
-              _num(s["downloaded_mb_per_day"], 0), _num(s["busy_pct"]), _num(s["contention_min_per_day"])]
-             for s in result.stations],
-            [0.22, 0.12, 0.17, 0.17, 0.12, 0.2],
-        ))
-    if getattr(result, "satellites", None):
-        rows = []
-        for s in result.satellites:
-            rows.append([
-                s["satellite"], _num(s["served_min_per_day"]), _num(s["conflict_min_per_day"]),
-                _num(s["downloaded_mb_per_day"], 0), _num(s.get("max_on_board_mb"), 0),
-                f"{_num(s.get('mean_latency_min'))} / {_num(s.get('max_latency_min'))}",
-                _num(s.get("latency_within_pct")),
-            ])
-        story += section("Per Satellite", table(
-            ["Satellite", "Served [min/day]", "Conflicts [min/day]", "Volume [MB/day]", "Max on board [MB]",
-             "Latency mean/max [min]", "Within req. [%]"],
-            rows, [0.22, 0.12, 0.13, 0.12, 0.13, 0.16, 0.12],
-        ))
-    story += section("Per Day", table(
-        ["Date", "Contacts", "Contact [min]", "Usable [min]", "Capacity [MB]", "Downloaded [MB]",
-         "Max gap [min]", "On board [MB]"],
-        [[str(d.date), str(d.contacts), _num(d.contact_min), _num(d.usable_min), _num(d.capacity_mb, 0),
-          _num(d.downloaded_mb, 0), _num(d.max_gap_min), _num(d.on_board_mb, 0)] for d in result.days],
-        [0.14, 0.1, 0.12, 0.12, 0.12, 0.14, 0.13, 0.13],
-    ))
-    passes = result.passes[:max_pass_rows]
-    story += heading("Per Pass")
-    if len(result.passes) > max_pass_rows:
-        story.append(Paragraph(
-            _rich(f"First {max_pass_rows} of {len(result.passes)} passes; all of them are in the CSV export."),
-            styles["small"],
-        ))
-    story.append(table(
-        ["Start (UTC)", "End", "Stations", "Max El [°]", "Contact [min]", "Usable [min]", "Volume [MB]",
-         "Min margin [dB]"],
-        [[f"{p.start:%Y-%m-%d %H:%M:%S}", f"{p.end:%H:%M:%S}", p.stations, _num(p.max_elevation_deg),
-          _num(p.contact_min), _num(p.usable_min), _num(p.downloaded_mb, 1), _num(p.min_margin_db, 2)]
-         for p in passes],
-        [0.17, 0.09, 0.27, 0.08, 0.09, 0.09, 0.11, 0.1], left_cols=3,
-    ))
+    for spec in report_tables(result, context):
+        if spec["key"] not in sections:
+            continue
+        rows = spec["rows"]
+        flowables = []
+        note = spec["note"]
+        if spec["key"] == "passes" and len(rows) > max_pass_rows:
+            note = f"First {max_pass_rows} of {len(rows)} passes; all of them are in the CSV and HTML exports."
+            rows = rows[:max_pass_rows]
+        if note:
+            flowables += [Paragraph(_rich(note), styles["small"]), Spacer(1, 1.5 * mm)]
+        if rows:
+            flowables.append(table(spec["head"], rows, spec["widths"], left_cols=spec["left_cols"]))
+        story += section(spec["title"], *flowables)
 
     header_text = "Link Budget Tool  ·  Statistics Report" + (f"  ·  {context.project}" if context.project else "")
     canvas_class = static_report.numbered_canvas(

@@ -219,6 +219,32 @@ def test_statistics_report_pdf(tmp_path):
     assert data.startswith(b"%PDF") and len(data) > 2000
 
 
+def test_statistics_report_html_sections_and_3d(tmp_path):
+    import html_report
+    import statistics_report
+
+    d1 = _day(1, [0, 1, 1, 0, 1, 0], [0, 4.0, 1.0, 0, 5.0, 0], station=["", "G", "G", "", "G", ""])
+    result = ps.aggregate([d1], step_s=600, info_bitrate_bps=1e6, min_margin_db=2.0, generated_bps=1e4)
+    row = ["15:30 #2", "2026-10-01 10:00:00", "10:10:00", "30.0", "3.1", "20.0", "8.0", "6.0", "2.0", "6.0 / -12.0"]
+    context = statistics_report.StatisticsReportContext(
+        title="TEST – Statistics", period="TEST over G, 1 day", settings=[("Satellite", "TEST")],
+        summary_lines=["Passes: 2"], interference_note="1 of 1 passes.", interference_rows=[row])
+    curve = {"angles": [0.0, 10.0, 180.0], "gains": [32.0, 7.0, -10.0]}
+    view = {"label": "pass", "station": "G", "times": ["a", "b"], "az": [200.0, 206.0], "el": [5.0, 1.0],
+            "sep": [4.0, 1.0], "gain": [20.0, 30.0], "interferer": {"az": 206.0, "el": 0.0}, "half_width": 2.0,
+            "main_edge": 5.0, "peak": 32.0, "model": "S.465", "curve": curve}
+    path = tmp_path / "report.html"
+    html_report.build_statistics_report_html(str(path), result, context, sections={"summary", "interference"},
+                                             passes3d=[view])
+    text = path.read_text(encoding="utf-8")
+    assert "show3d(0)" in text and "15:30 #2" in text and "Passes: 2" in text
+    assert "Per Station" not in text and "Inputs" not in text  # only the chosen sections
+
+    pdf = tmp_path / "report.pdf"
+    statistics_report.build_statistics_report_pdf(str(pdf), result, context, sections={"summary"})
+    assert pdf.read_bytes().startswith(b"%PDF")
+
+
 def test_drop_short_contacts_across_midnight():
     start1 = datetime.datetime(2026, 10, 1, tzinfo=UTC)
     start2 = datetime.datetime(2026, 10, 2, tzinfo=UTC)

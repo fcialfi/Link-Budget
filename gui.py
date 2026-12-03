@@ -323,6 +323,7 @@ import link_core
 import licensing
 import static_report
 import statistics_report
+import html_report
 import mission_schema
 
 # Add path of the current script (works also in PyInstaller .exe)
@@ -2846,6 +2847,11 @@ class LinkBudgetApp:
         )
         self.stats_pdf_button.pack(fill=tk.X, pady=(6, 0))
         self.stats_pdf_button.state(["disabled"])
+        self.stats_html_button = ttk.Button(
+            buttons, text="Export HTML...", width=14, command=self.export_statistics_html
+        )
+        self.stats_html_button.pack(fill=tk.X, pady=(6, 0))
+        self.stats_html_button.state(["disabled"])
         ttk.Button(buttons, text="Save to Mission", width=14, command=self.save_statistics_to_mission).pack(
             fill=tk.X, pady=(14, 0)
         )
@@ -3036,6 +3042,7 @@ class LinkBudgetApp:
         self.stats_status_var.set("")
         self.stats_export_button.state(["disabled"])
         self.stats_pdf_button.state(["disabled"])
+        self.stats_html_button.state(["disabled"])
 
     STATS_STATION_ROWS = 12
 
@@ -3299,6 +3306,7 @@ class LinkBudgetApp:
         self.stats_button.state(["disabled"])
         self.stats_export_button.state(["disabled"])
         self.stats_pdf_button.state(["disabled"])
+        self.stats_html_button.state(["disabled"])
         state = {"done": 0, "total": inputs["days"]}
         use_backups = self.stats_backup_var.get()  # read here: Tk variables stay in the main thread
         inputs["use_backups"] = use_backups
@@ -3371,6 +3379,7 @@ class LinkBudgetApp:
         self.stats_result = result
         self.stats_export_button.state(["!disabled"])
         self.stats_pdf_button.state(["!disabled"])
+        self.stats_html_button.state(["!disabled"])
         s = result.summary
         budget = inputs["budget"]
         sat_name = self.current_sat.name if self.current_sat else "satellite"
@@ -3557,6 +3566,7 @@ class LinkBudgetApp:
             note = inputs.get("interference_note") or ""
             return {"interference_note": note, "interference_rows": []}
         table = self.stats_interf_table
+        self._interference_report_iids = list(table.get_children())[:max_rows]
         rows = [list(map(str, table.item(iid)["values"])) for iid in table.get_children()]
         for row in rows:  # "EPS-Sterna 15:30 #2" -> "15:30 #2": the mission is in the title
             match = re.search(r"\d{1,2}:\d{2} #\d+$", row[0])
@@ -4049,17 +4059,134 @@ class LinkBudgetApp:
             self._apply_parameters_file(self.current_param_file)
             self.stats_source_var.set(self._statistics_source_text())
 
+    def _choose_report_sections(self, fmt: str):
+        """Ask which sections of the statistics report to export; the set of keys, or None when cancelled."""
+        chosen = getattr(self, "_export_sections", None) or set(statistics_report.ALL_SECTIONS)
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Export {fmt}")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        ttk.Label(dialog, text="Sections to export:").pack(anchor="w", padx=14, pady=(12, 4))
+        has_interference = bool((getattr(self, "stats_inputs", None) or {}).get("interference"))
+        variables = {}
+        for key, title in statistics_report.SECTIONS:
+            label = title
+            if key == "interference":
+                label += " (with the 3D view of each pass)" if fmt == "HTML" else ""
+                if not has_interference:
+                    label += " – no interferer"
+            if key == "passes" and fmt == "PDF":
+                label += " (first 400; all in HTML and CSV)"
+            variables[key] = tk.BooleanVar(value=key in chosen)
+            ttk.Checkbutton(dialog, text=label, variable=variables[key]).pack(anchor="w", padx=22)
+        answer = {"sections": None}
+
+        def _all(value: bool) -> None:
+            for var in variables.values():
+                var.set(value)
+
+        def _ok() -> None:
+            picked = {key for key, var in variables.items() if var.get()}
+            if not picked:
+                messagebox.showwarning(f"Export {fmt}", "Choose at least one section.", parent=dialog)
+                return
+            answer["sections"] = picked
+            dialog.destroy()
+
+        links = ttk.Frame(dialog)
+        links.pack(anchor="w", padx=14, pady=(6, 0))
+        ttk.Button(links, text="All", width=6, command=lambda: _all(True)).pack(side=tk.LEFT)
+        ttk.Button(links, text="None", width=6, command=lambda: _all(False)).pack(side=tk.LEFT, padx=(4, 0))
+        row = ttk.Frame(dialog)
+        row.pack(fill=tk.X, padx=14, pady=12)
+        ttk.Button(row, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
+        ttk.Button(row, text="Export...", style="Accent.TButton", command=_ok).pack(side=tk.RIGHT, padx=(0, 6))
+        dialog.bind("<Return>", lambda _e: _ok())
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        if answer["sections"] is not None:
+            self._export_sections = answer["sections"]
+        return answer["sections"]
+
+    def _interference_views(self, inputs) -> list:
+        """The 3D view of each pass listed in the Interference section of the report (same order), as plain data."""
+        records = getattr(self, "_interference_records", {})
+        iids = getattr(self, "_interference_report_iids", [])
+        if not inputs.get("interference") or not records:
+            return []
+        try:
+            i_az, i_el, half_width = self._interferer_position()
+            model, taper, floor = self._ground_pattern()
+        except ValueError:
+            return []
+        station = inputs["interference"][0]
+        diameter, freq, peak, _source = self._ground_antenna(station)
+        step_s = float(inputs.get("step_s") or link_core.STEP_S)
+        edge = float(calculations.ground_pattern_main_lobe_edge_deg(peak, diameter, freq, model, taper))
+        angles = np.unique(np.concatenate([np.linspace(0.0, 10.0, 201), np.geomspace(10.0, 180.0, 200)]))
+        gains = np.asarray(calculations.ground_pattern_gain_dbi(angles, peak, diameter, freq, model, taper, floor),
+                           dtype=float)
+        curve = {"angles": [round(float(a), 3) for a in angles], "gains": [round(float(g), 2) for g in gains]}
+        views = []
+        for iid in iids:
+            record = records.get(iid)
+            if record is None or record.azimuth_deg is None or len(record.azimuth_deg) == 0:
+                views.append(None)
+                continue
+            az = np.asarray(record.azimuth_deg, dtype=float)
+            el = np.asarray(record.elevation_deg, dtype=float)
+            sep = np.asarray(calculations.angular_separation_deg(el, az, i_el, i_az), dtype=float)
+            gain = np.asarray(calculations.ground_pattern_gain_dbi(sep, peak, diameter, freq, model, taper, floor),
+                              dtype=float)
+            times = [f"{record.start + timedelta(seconds=k * step_s):%Y-%m-%d %H:%M:%S}" for k in range(len(az))]
+            views.append({
+                "label": f"{record.satellite} over {record.station}, {record.start:%Y-%m-%d %H:%M}–{record.end:%H:%M} UTC"
+                         f" · max degradation {record.max_degradation_db:.1f} dB, {record.lost_min:.1f} min lost",
+                "station": record.station, "times": times,
+                "az": [round(float(v), 2) for v in az], "el": [round(float(v), 2) for v in el],
+                "sep": [round(float(v), 2) for v in sep], "gain": [round(float(v), 2) for v in gain],
+                "interferer": {"az": round(i_az, 2), "el": round(i_el, 2)}, "half_width": half_width,
+                "main_edge": edge, "peak": peak, "model": "circular aperture" if model == "aperture" else "S.465",
+                "curve": curve,
+            })
+        return views
+
+    def _statistics_report_context(self, inputs, figure_png):
+        name = self.current_sat.name if self.current_sat else "Satellite"
+        return statistics_report.StatisticsReportContext(
+            title=f"{name} – Contact and Data Statistics",
+            period=self.stats_status_var.get().split("  ·  exported")[0],
+            settings=self._statistics_settings(inputs),
+            summary_lines=[line for line in self.stats_summary_var.get().splitlines() if line.strip()],
+            figure_png=figure_png,
+            logo_path=_asset_path(LOGO_FILE),
+            project=self.project_var.get().strip(),
+            app_version=APP_VERSION,
+            **self._interference_report(inputs),
+        )
+
     def export_statistics_pdf(self) -> None:
+        self._export_statistics_report("PDF")
+
+    def export_statistics_html(self) -> None:
+        self._export_statistics_report("HTML")
+
+    def _export_statistics_report(self, fmt: str) -> None:
         result = getattr(self, "stats_result", None)
         inputs = getattr(self, "stats_inputs", None)
         if result is None or inputs is None:
             return
+        sections = self._choose_report_sections(fmt)
+        if not sections:
+            return
+        ext = fmt.lower()
         project = _project_slug(self.project_var.get()) if self.project_var.get().strip() else "statistics"
         path = filedialog.asksaveasfilename(
             title="Export Statistics Report",
-            defaultextension=".pdf",
-            initialfile=f"{project}_statistics.pdf",
-            filetypes=[("PDF Files", "*.pdf"), ("All Files", "*.*")],
+            defaultextension=f".{ext}",
+            initialfile=f"{project}_statistics.{ext}",
+            filetypes=[(f"{fmt} Files", f"*.{ext}"), ("All Files", "*.*")],
         )
         if not path:
             return
@@ -4067,26 +4194,17 @@ class LinkBudgetApp:
 
         figure_png = None
         try:
-            if getattr(self, "stats_figure", None) is not None:
+            if "plots" in sections and getattr(self, "stats_figure", None) is not None:
                 handle, figure_png = tempfile.mkstemp(suffix=".png")
                 os.close(handle)
                 self.stats_figure.savefig(figure_png, dpi=150)
-            name = self.current_sat.name if self.current_sat else "Satellite"
-            statistics_report.build_statistics_report_pdf(
-                path,
-                result,
-                statistics_report.StatisticsReportContext(
-                    title=f"{name} – Contact and Data Statistics",
-                    period=self.stats_status_var.get().split("  ·  exported")[0],
-                    settings=self._statistics_settings(inputs),
-                    summary_lines=[line for line in self.stats_summary_var.get().splitlines() if line.strip()],
-                    figure_png=figure_png,
-                    logo_path=_asset_path(LOGO_FILE),
-                    project=self.project_var.get().strip(),
-                    app_version=APP_VERSION,
-                    **self._interference_report(inputs),
-                ),
-            )
+            context = self._statistics_report_context(inputs, figure_png)
+            if fmt == "HTML":
+                html_report.build_statistics_report_html(
+                    path, result, context, sections=sections,
+                    passes3d=self._interference_views(inputs) if "interference" in sections else None)
+            else:
+                statistics_report.build_statistics_report_pdf(path, result, context, sections=sections)
         except Exception as exc:
             messagebox.showerror("Export Statistics Report", f"Could not write the report: {exc}")
             return

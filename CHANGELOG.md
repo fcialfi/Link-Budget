@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Statistics: Export PDF and the new Export HTML ask which sections to include. The HTML report is one self-contained file; each pass of its Interference table has a 3D link that opens the pass around the station (beam, interferer, gain of the ground antenna towards it, a slider along the pass).
 - PDF reports: each table stays whole on one page with its title when it fits (it is split only when longer than a page). The statistics report adds the Interference table (the passes listed in the window).
 - 3D Beam View: the station is drawn as a small dish on its pedestal, turning with the beam towards the satellite (was a triangle).
 - Custom orbits: one orbit epoch (new Epoch field, `orbit.epoch` in parameters.json; empty: the Statistics start date). The pass analysis, the statistics and Show Constellation all propagate from it, so a day gives the same passes everywhere and the passes move from day to day. Before, each analysed day rebuilt the TLE at its own midnight and showed the same passes every day (up to about an hour off the statistics). The single-satellite statistics of a custom orbit now use the satellite chosen (plane and position in it), not always #1. `lbtool` uses `orbit.epoch` too (else the day analysed or the statistics start).
