@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Statistics: every column of the tables (per station, satellite, day, pass and interference) explained on the pointer over its heading.
 - Statistics: the Interference table shows by default only the passes that go below the required margin with the interferer (a box shows them all; the CSV keeps them all).
 - Statistics: the ground station list shows every station of the catalogue (Punta Arenas was hidden below Svalbard), with a scroll bar beyond 12.
 - Interferer, simpler: one panel (Orbit & Passes → Interferer) with a single Active switch, its own station, Az/El, I0 (empty: shown only, not in the budget), rejection, N0, Gmax, pattern and polarisation; the same switch in the Downlink tab, a badge in the header (on/off, where, I0; a click opens the panel), Save to Mission (section 'interferer' of parameters.json, loaded with the mission). The statistics offer to add the interferer's station when it is not selected, and say when their results are out of date. Statistics days saved with the mission; EPS-Sterna: 9 days (revisit time).
