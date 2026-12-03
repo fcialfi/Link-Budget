@@ -1477,6 +1477,18 @@ class LinkBudgetApp:
             default = datetime.now(timezone.utc).date()
         return link_core.orbit_epoch({"epoch": self.orbit_epoch_var.get()}, default)
 
+    def _orbit_epoch_text(self, tle1: str = "") -> str:
+        """The orbit epoch for the reports: the custom orbit's (its synthetic TLEs start there), else the TLE's."""
+        try:
+            if self.current_sat is not None and self.current_sat.custom_orbit:
+                given = "Epoch field" if self.orbit_epoch_var.get().strip() else "the Statistics start date"
+                return (f"{self._orbit_epoch():%Y-%m-%d} 00:00 UTC (custom orbit, from {given}; an arbitrary start: "
+                        "dates and pass times follow from it)")
+            line1 = tle1 or self.tle1_entry.get().strip()
+            return f"{tle_source.epoch(line1):%Y-%m-%d %H:%M} UTC (TLE)" if line1 else ""
+        except (ValueError, IndexError):
+            return ""
+
     def generate_custom_tle(self, show_errors: bool = True) -> bool:
         """Build the synthetic TLE of the custom orbit, at the orbit epoch (the same for every day analysed)."""
 
@@ -3914,7 +3926,10 @@ class LinkBudgetApp:
         rows = [
             ("Satellite", self.current_sat.name if self.current_sat else "TLE of the Orbit & Passes tab"),
             ("Satellites", f"{len(inputs['constellation'])} (whole constellation)" if inputs["constellation"] else "1"),
-            ("Period", f"{inputs['start']:%Y-%m-%d}, {inputs['days']} day(s), 30 s step"),
+            ("Analysis period", f"{inputs['start']:%Y-%m-%d} 00:00 to "
+                                f"{inputs['start'] + timedelta(days=inputs['days']):%Y-%m-%d} 00:00 UTC "
+                                f"({inputs['days']} day(s), {float(inputs.get('step_s') or link_core.STEP_S):g} s step)"),
+            ("Orbit epoch", self._orbit_epoch_text(inputs["tle"][0]) or "–"),
             ("Ground stations", ", ".join(
                 st.name + (
                     f" ({calculations.GROUND_STATION_ANTENNAS[st.name]} antennas"
@@ -7815,6 +7830,7 @@ class LinkBudgetApp:
                     logo_path=_asset_path(LOGO_FILE),
                     project=self.project_var.get().strip(),
                     app_version=APP_VERSION,
+                    orbit_epoch=self._orbit_epoch_text(),
                 ),
             )
             pdf_button.state(["!disabled"])
