@@ -3752,6 +3752,8 @@ class LinkBudgetApp:
         :attr:`df_all` and :attr:`contact_windows` and are shown.
         """
 
+        # Taken first: regenerating a synthetic TLE below clears the contact table.
+        previous = self.contact_listbox.curselection() if keep_selection else ()
         if self.current_sat is not None and self.current_sat.custom_orbit:
             # The synthetic TLE has its epoch at the analysed day.
             if not self.generate_custom_tle():
@@ -3781,7 +3783,6 @@ class LinkBudgetApp:
             messagebox.showerror("TLE Error", f"Invalid TLE data: {exc}.")
             return
 
-        previous = self.contact_listbox.curselection() if keep_selection else ()
         self._sim_inputs = ((tle1, tle2), obs_date)
         self._step_s = analysis.step_s
         try:
@@ -4100,7 +4101,7 @@ class LinkBudgetApp:
         inputs.pack(fill=tk.X)
         self.interferer_var = tk.BooleanVar(value=False)
         check = ttk.Checkbutton(inputs, text="Show interferer", variable=self.interferer_var,
-                                command=self._draw_skyplot)
+                                command=self._show_interferer_changed)
         check.pack(side=tk.LEFT, padx=(0, 14))
         _add_tooltip(check, "Show a fixed interferer (azimuth and elevation seen from the station) and check whether "
                             "the ground antenna, tracking the satellite, points towards it.")
@@ -4200,6 +4201,11 @@ class LinkBudgetApp:
             + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys, Tsys = Gmax - G/T."))
         return link_core.Interference(az, el, i0, peak, rejection, n0)
 
+    def _show_interferer_changed(self) -> None:
+        self._draw_skyplot()
+        if self.interference_var.get():  # the interferer leaves (or re-enters) the budget with it
+            self._interference_changed()
+
     def _interference_changed(self) -> None:
         """Re-run the pass analysis when the interference added to the budget changes."""
 
@@ -4211,6 +4217,38 @@ class LinkBudgetApp:
             return
         if self.link_budget_enabled and getattr(self, "contact_windows", None):
             self.run_analysis(keep_selection=True)
+
+    def _pass_summaries(self) -> list[str]:
+        """The passes of the contact table, as shown in it."""
+        table = self.contact_listbox
+        return [table.get(k) for k in range(len(table._summaries))]
+
+    def _select_pass(self, index: int) -> None:
+        """Select pass ``index`` (from 0) as if clicked in the contact table."""
+        if 0 <= index < len(self._pass_summaries()):
+            self.contact_listbox.selection_set(index)
+            self.on_contact_select(None)
+
+    def _step_pass(self, step: int) -> None:
+        count = len(self._pass_summaries())
+        if not count:
+            return
+        current = self.contact_listbox.curselection()
+        index = (current[0] + step) if current else (0 if step > 0 else count - 1)
+        self._select_pass(max(0, min(count - 1, index)))
+
+    def _toggle_interference_here(self) -> None:
+        """'Interferer in the budget' of the Downlink tab: also shows the interferer when turned on."""
+        if self.interference_var.get():
+            self.interferer_var.set(True)
+            try:
+                self._interference()
+            except ValueError as exc:
+                self.interference_var.set(False)
+                messagebox.showerror("Interference", f"{exc}\n\nEnter it in Orbit & Passes → Interferer Check.")
+                return
+            self._draw_skyplot()
+        self._interference_changed()
 
     def _ground_antenna(self) -> tuple[float, float, float, str]:
         """(diameter m, downlink frequency GHz, peak gain dBi, where the peak gain comes from) of the ground antenna.
@@ -4698,6 +4736,10 @@ class LinkBudgetApp:
         ax2_1 = ax2
         ax2_2 = ax2.twinx()
         ax2_1.plot(df_pass["Time (UTC)"], df_pass["Eb/No (dB)"], label="Eb/No (dB)", color=MATLAB_COLORS["orange"])
+        if "Interference (dB)" in df_pass.columns:
+            # The interference only adds noise: without it Eb/No is higher by exactly its degradation.
+            ax2_1.plot(df_pass["Time (UTC)"], df_pass["Eb/No (dB)"] + df_pass["Interference (dB)"].fillna(0.0),
+                       label="Eb/No without interferer", color=PALETTE["text_muted"], linestyle=":", linewidth=1.4)
         ax2_1.set_ylabel("Eb/No (dB)", color=MATLAB_COLORS["orange"], fontsize=8)
         ax2_1.tick_params(axis="both", labelcolor=MATLAB_COLORS["orange"], labelsize=8)
         ax2_2.plot(
@@ -4716,7 +4758,7 @@ class LinkBudgetApp:
         ax2.set_title("Link Quality (Eb/No & C/(No+Io))")
         lines, labels = ax2_1.get_legend_handles_labels()
         lines2, labels2 = ax2_2.get_legend_handles_labels()
-        ax2.legend(lines + lines2, labels + labels2, loc="best")
+        ax2.legend(lines + lines2, labels + labels2, loc="best", fontsize=7)
 
         ax3.plot(df_pass["Time (UTC)"], df_pass["Doppler Shift (kHz)"], color=MATLAB_COLORS["purple"])
         ax3.set_xlabel("Time (UTC)", fontsize=8)
@@ -7919,16 +7961,24 @@ class LinkBudgetApp:
                 frame, textvariable=text_var, foreground=PALETTE["text_muted"], wraplength=1000, justify="left"
             ).pack(anchor="w", pady=(4, 0))
 
-        def _selected_pass_label(parent, padx=0):
+        def _selected_pass_label(parent, padx=0, interference=False):
             row = ttk.Frame(parent)
             row.pack(fill=tk.X, padx=padx, pady=(0, 8))
             ttk.Label(row, text="Pass:", font=bold_font).pack(side=tk.LEFT)
-            ttk.Label(
-                row, textvariable=self.selected_pass_var, foreground=PALETTE["accent_dark"], font=bold_font
-            ).pack(side=tk.LEFT, padx=(6, 0))
-            ttk.Label(
-                row, text="(select it in the Orbit & Passes tab)", foreground=PALETTE["text_muted"]
-            ).pack(side=tk.LEFT, padx=(8, 0))
+            combo = ttk.Combobox(row, textvariable=self.selected_pass_var, state="readonly", width=72,
+                                 postcommand=lambda: combo.configure(values=self._pass_summaries()))
+            combo.pack(side=tk.LEFT, padx=(6, 4))
+            combo.bind("<<ComboboxSelected>>", lambda _e: self._select_pass(combo.current()))
+            _add_tooltip(combo, "The pass shown; choose another one here or in the Orbit & Passes tab.")
+            for text, step in (("◀", -1), ("▶", 1)):
+                ttk.Button(row, text=text, width=3, command=lambda step=step: self._step_pass(step)).pack(
+                    side=tk.LEFT, padx=(0, 2))
+            if interference:
+                check = ttk.Checkbutton(row, text="Interferer in the budget", variable=self.interference_var,
+                                        command=self._toggle_interference_here)
+                check.pack(side=tk.LEFT, padx=(16, 0))
+                _add_tooltip(check, "Add or remove the interferer of the Orbit & Passes tab (Interferer Check: "
+                                    "Az, El, I0, rejection) to compare the pass with and without it.")
 
         setup_tab = _scroll_tab("Orbit & Passes")
         downlink_tab = _scroll_tab("Downlink")
@@ -8450,7 +8500,7 @@ class LinkBudgetApp:
             side=tk.RIGHT, padx=5
         )
 
-        _selected_pass_label(downlink_results_container)
+        _selected_pass_label(downlink_results_container, interference=True)
 
         # Fixed height: the plots are often drawn while this tab is hidden
         # (a pass selected in the Orbit & Passes tab), and a canvas sized
