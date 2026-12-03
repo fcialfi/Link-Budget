@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Statistics: the Interference table hides the passes shorter than 5 min (editable; 0: all); the summary and the CSV count them all.
 - Statistics: every column of the tables (per station, satellite, day, pass and interference) explained on the pointer over its heading.
 - Statistics: the Interference table shows by default only the passes that go below the required margin with the interferer (a box shows them all; the CSV keeps them all).
 - Statistics: the ground station list shows every station of the catalogue (Punta Arenas was hidden below Svalbard), with a scroll bar beyond 12.

@@ -2946,13 +2946,26 @@ class LinkBudgetApp:
         ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"],
                   wraplength=1250, justify="left").pack(
             anchor="w", pady=(0, 4))
+        filters = ttk.Frame(interf_frame)
+        filters.pack(anchor="w", fill=tk.X, pady=(0, 4))
+
+        def _refill(_event=None):
+            self._fill_interference_table(getattr(self, "stats_inputs", None) or {})
+
         self.stats_interf_below_var = tk.BooleanVar(value=True)
         below = ttk.Checkbutton(
-            interf_frame, text="Only the passes that go below the required margin with the interferer",
-            variable=self.stats_interf_below_var,
-            command=lambda: self._fill_interference_table(getattr(self, "stats_inputs", None) or {}))
-        below.pack(anchor="w", pady=(0, 4))
+            filters, text="Only the passes that go below the required margin with the interferer",
+            variable=self.stats_interf_below_var, command=_refill)
+        below.pack(side=tk.LEFT)
         _add_tooltip(below, "Unticked: every pass over the interferer's station. The CSV export has them all.")
+        ttk.Label(filters, text="Hide passes shorter than [min]").pack(side=tk.LEFT, padx=(24, 4))
+        self.stats_interf_min_var = tk.StringVar(value="5")
+        min_entry = ttk.Entry(filters, textvariable=self.stats_interf_min_var, width=5)
+        min_entry.pack(side=tk.LEFT)
+        min_entry.bind("<Return>", _refill)
+        min_entry.bind("<FocusOut>", _refill)
+        _add_tooltip(min_entry, "Passes shorter than this (start to end, above the minimum elevation) are not "
+                                "listed here; empty or 0: all. The summary and the CSV export count them all.")
         self.stats_interf_table = _table(
             interf_frame,
             ("Satellite", "Start (UTC)", "End", "Max El [deg]", "Min Sep. [deg]", "Max Degr. [dB]",
@@ -3496,13 +3509,22 @@ class LinkBudgetApp:
                    "station, Az, El and I0, then Compute Statistics.")
             return
         required = (inputs.get("budget") or {}).get("required_margin", 0.0)
-        below = [p for p in log if p.min_margin_with_db < required]
-        shown = below if self.stats_interf_below_var.get() else log
+        try:
+            min_s = max(0.0, float(self.stats_interf_min_var.get().strip().replace(",", ".") or 0.0)) * 60.0
+        except ValueError:
+            min_s = 0.0
+        step_s = float(inputs.get("step_s") or link_core.STEP_S)
+        # Duration as the samples of the pass (end is the last sample).
+        long_enough = [p for p in log if (p.end - p.start).total_seconds() + step_s >= min_s - 1e-6]
+        below = [p for p in long_enough if p.min_margin_with_db < required]
+        shown = below if self.stats_interf_below_var.get() else long_enough
+        hidden = len(log) - len(long_enough)
         self.stats_interf_hint_var.set(
-            f"{len(below)} of {len(log)} passes over {inputs['interference'][0]} go below the required margin "
-            f"({required:g} dB) with the interferer"
-            + (", " + ("shown here" if self.stats_interf_below_var.get() else "all passes shown")
-               if log else "")
+            f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required "
+            f"margin ({required:g} dB) with the interferer"
+            + (f" ({hidden} passes shorter than {min_s / 60:g} min hidden)" if hidden else "")
+            + (", " + ("shown here" if self.stats_interf_below_var.get() else "all shown")
+               if long_enough else "")
             + ": the most degraded first (click a heading to sort, double-click a pass for its 3D Beam View). "
             "Usable: margin ≥ the required margin; 'without' adds back the C/N0 loss of the interference.")
         ordered = sorted(shown, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
