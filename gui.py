@@ -2869,12 +2869,14 @@ class LinkBudgetApp:
              "Capacity [MB]", "Downloaded [MB]", "Min Margin [dB]"),
             (135, 65, 150, 95, 100, 95, 105, 120, 115),
         )
-        interf_frame = ttk.LabelFrame(tables, text="Interference (Orbit & Passes → Interferer Check)", padding=6)
-        interf_frame.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+        # Right under the summary, not at the bottom of the tab where it is easily missed.
+        interf_frame = ttk.LabelFrame(parent, text="Interference (Orbit & Passes → Interferer Check)", padding=6)
+        interf_frame.pack(fill=tk.X, pady=(10, 0), after=summary_frame)
         self.stats_interf_hint_var = tk.StringVar(
             value="No interferer: tick 'Show interferer' and 'Add to DL budget' in Orbit & Passes → Interferer "
                   "Check, then Compute Statistics.")
-        ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"]).pack(
+        ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"],
+                  wraplength=1250, justify="left").pack(
             anchor="w", pady=(0, 4))
         self.stats_interf_table = _table(
             interf_frame,
@@ -2996,6 +2998,9 @@ class LinkBudgetApp:
             "budget": None,
         }
         if not self.link_budget_enabled:
+            if self.interferer_var.get() and self.interference_var.get():
+                inputs["interference_note"] = ("The interferer is not applied: the statistics have no link budget "
+                                               "for this satellite (contact analysis only).")
             return inputs
 
         link = self._link_inputs()
@@ -3008,7 +3013,11 @@ class LinkBudgetApp:
                 inputs["interference"] = (self.gs_var.get(), interference)
             else:
                 inputs["interference_note"] = (
-                    f"The interferer (seen from {self.gs_var.get()}) is not applied: that station is not selected.")
+                    f"The interferer (seen from {self.gs_var.get()}, the station of Orbit & Passes) is not applied: "
+                    "that station is not selected here.")
+        elif self.interferer_var.get():
+            inputs["interference_note"] = ("The interferer is shown but not applied: tick 'Add to DL budget' in "
+                                           "Orbit & Passes → Interferer Check, then Compute Statistics.")
         provider = self._static_lb_loss_providers.get(calculations.FIXED_LINK_BUDGET_SECTIONS["downlink"])
         static_values = provider() if provider else {}
         required_ebno = _number(self.stats_ebno_var, "Required Eb/No [dB]")
