@@ -1247,3 +1247,39 @@ def test_ground_stations_csv_with_header(tmp_path):
     antennas = {}
     stations, _ = calculations._read_ground_stations(str(excel), {}, antennas)
     assert stations == {"C": (1.5, 2.5, 5.0)} and antennas == {"C": 3}
+
+
+def test_sky_circle_is_at_the_radius():
+    az, el = calculations.sky_circle_deg(120.0, 30.0, 5.0)
+    sep = calculations.angular_separation_deg(el, az, 30.0, 120.0)
+    assert np.allclose(sep, 5.0, atol=1e-6)
+
+
+def test_interferer_approach_entry_closest_exit():
+    # Pass along the horizon at 20° elevation, azimuth 0 to 180; interferer at az 90, el 22.
+    az = np.arange(0.0, 181.0, 1.0)
+    el = np.full_like(az, 20.0)
+    approach = calculations.interferer_approach(az, el, 90.0, 22.0, 4.0, samples_per_step=1)
+    assert approach.crosses
+    assert approach.closest == 90
+    assert approach.min_separation_deg == pytest.approx(2.0)
+    assert az[approach.entry] < 90.0 < az[approach.exit]
+    assert approach.separation_deg[approach.entry] <= 4.0 < approach.separation_deg[approach.entry - 1]
+
+
+def test_interferer_approach_resampling_catches_a_zone_between_samples():
+    # Samples 10° apart in azimuth; the 2° zone at az 95 lies between two of them.
+    az = np.arange(0.0, 181.0, 10.0)
+    el = np.full_like(az, 30.0)
+    coarse = calculations.interferer_approach(az, el, 95.0, 30.0, 2.0, samples_per_step=1)
+    fine = calculations.interferer_approach(az, el, 95.0, 30.0, 2.0)
+    assert not coarse.crosses
+    assert fine.crosses
+    assert fine.az_deg[fine.closest] == pytest.approx(95.0, abs=0.5)
+    assert fine.position[fine.closest] == pytest.approx(9.5, abs=0.05)
+
+
+def test_interferer_approach_far_pass_does_not_cross():
+    az = np.arange(0.0, 91.0, 1.0)
+    approach = calculations.interferer_approach(az, np.full_like(az, 60.0), 270.0, 5.0, 3.0)
+    assert not approach.crosses and approach.entry is None

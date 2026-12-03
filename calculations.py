@@ -13,6 +13,7 @@ import astropy.units as u
 import json
 import os
 from scipy.interpolate import interp1d
+from dataclasses import dataclass
 from datetime import timezone as _timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -648,6 +649,75 @@ def angular_separation_deg(el1, az1, el2, az2) -> np.ndarray:
     el1, az1, el2, az2 = (np.radians(np.asarray(v, dtype=float)) for v in (el1, az1, el2, az2))
     cos_sep = np.sin(el1) * np.sin(el2) + np.cos(el1) * np.cos(el2) * np.cos(az1 - az2)
     return np.degrees(np.arccos(np.clip(cos_sep, -1.0, 1.0)))
+
+
+def sky_circle_deg(az_deg: float, el_deg: float, radius_deg: float, n: int = 181) -> tuple[np.ndarray, np.ndarray]:
+    """(azimuth, elevation) in degrees of the directions ``radius_deg`` away from (``az_deg``, ``el_deg``).
+
+    The cone of that half-angle around a direction of the sky, e.g. the zone
+    around an interferer where it falls inside the ground antenna beam.
+    """
+    el0, az0, d = np.radians(el_deg), np.radians(az_deg), np.radians(radius_deg)
+    bearing = np.linspace(0.0, 2.0 * np.pi, n)
+    el = np.arcsin(np.clip(np.sin(el0) * np.cos(d) + np.cos(el0) * np.sin(d) * np.cos(bearing), -1.0, 1.0))
+    az = az0 + np.arctan2(np.sin(bearing) * np.sin(d) * np.cos(el0), np.cos(d) - np.sin(el0) * np.sin(el))
+    return np.degrees(az) % 360.0, np.degrees(el)
+
+
+@dataclass
+class InterfererApproach:
+    """Where a pass comes closest to an interferer and where it is within the zone around it.
+
+    The pass is resampled ``samples_per_step`` times finer than its samples
+    (azimuth unwrapped and elevation interpolated linearly), so a narrow zone
+    is not stepped over. ``position`` is the fractional index of each fine
+    point in the original samples (time = first sample + position × step);
+    ``closest`` is the fine point of smallest separation and ``entry`` /
+    ``exit`` the first and last fine point within the zone (None when the
+    pass never enters it).
+    """
+
+    az_deg: np.ndarray
+    el_deg: np.ndarray
+    position: np.ndarray
+    separation_deg: np.ndarray
+    closest: int
+    entry: Optional[int]
+    exit: Optional[int]
+
+    @property
+    def min_separation_deg(self) -> float:
+        return float(self.separation_deg[self.closest])
+
+    @property
+    def crosses(self) -> bool:
+        return self.entry is not None
+
+
+def interferer_approach(
+    az_deg, el_deg, interferer_az_deg: float, interferer_el_deg: float, radius_deg: float,
+    samples_per_step: int = 30,
+) -> InterfererApproach:
+    """Separation between the antenna pointing along a pass and an interferer (fixed azimuth / elevation)."""
+    az = np.unwrap(np.radians(np.asarray(az_deg, dtype=float)))
+    el = np.asarray(el_deg, dtype=float)
+    if el.size == 0:
+        raise ValueError("A pass with no samples.")
+    position = np.linspace(0.0, el.size - 1, (el.size - 1) * max(1, int(samples_per_step)) + 1)
+    index = np.arange(el.size)
+    fine_az = np.degrees(np.interp(position, index, az)) % 360.0
+    fine_el = np.interp(position, index, el)
+    separation = angular_separation_deg(fine_el, fine_az, interferer_el_deg, interferer_az_deg)
+    inside = np.flatnonzero(separation <= radius_deg)
+    return InterfererApproach(
+        az_deg=fine_az,
+        el_deg=fine_el,
+        position=position,
+        separation_deg=separation,
+        closest=int(np.argmin(separation)),
+        entry=int(inside[0]) if inside.size else None,
+        exit=int(inside[-1]) if inside.size else None,
+    )
 
 
 def sun_brightness_temperature_k(freq_ghz: float, solar_flux_sfu: Optional[float] = None) -> float:
