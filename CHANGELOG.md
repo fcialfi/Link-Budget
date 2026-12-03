@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 3D Beam View: the station is drawn as a small dish on its pedestal, turning with the beam towards the satellite (was a triangle).
 - Custom orbits: one orbit epoch (new Epoch field, `orbit.epoch` in parameters.json; empty: the Statistics start date). The pass analysis, the statistics and Show Constellation all propagate from it, so a day gives the same passes everywhere and the passes move from day to day. Before, each analysed day rebuilt the TLE at its own midnight and showed the same passes every day (up to about an hour off the statistics). The single-satellite statistics of a custom orbit now use the satellite chosen (plane and position in it), not always #1. `lbtool` uses `orbit.epoch` too (else the day analysed or the statistics start).
 - Statistics: a double-click on a pass of the Interference table loads it in Orbit & Passes and the Downlink tab (station, date and constellation satellite of the pass, with the TLE epoch of the statistics so that the pass is the same) and opens its 3D Beam View. The out-of-date warning of the statistics no longer reacts to the TLE shown for a custom orbit.
 - Statistics: the Interference table hides the passes shorter than 5 min (editable; 0: all); the summary and the CSV count them all.

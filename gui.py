@@ -5092,8 +5092,11 @@ class LinkBudgetApp:
             ax.plot(*calculations.enu_unit_vector(ring_az, ring_el), color="#9A9A9A", linewidth=0.8, linestyle=":")
         except Exception:
             pass
-        ax.plot([0], [0], [0], "^", color="black", markersize=7)
-        ax.text(0, 0, -0.08, name, fontsize=8, ha="center")
+        # The station: a small dish on its pedestal (the dish turns with the beam, see _dish).
+        mount = np.array([0.0, 0.0, 0.11])
+        ax.plot([0, 0], [0, 0], [0, mount[2]], color="#4D4D4D", linewidth=3.5, solid_capstyle="butt")
+        ax.plot([-0.05, 0.05], [0, 0], [0, 0], color="#4D4D4D", linewidth=3.5, solid_capstyle="butt")
+        ax.text(0, 0, -0.16, name, fontsize=8, ha="center", va="top")
 
         # Pass and interferer.
         ax.plot(*track, color=MATLAB_COLORS["blue"], linewidth=1.6)
@@ -5131,7 +5134,22 @@ class LinkBudgetApp:
             phi, length = np.meshgrid(np.linspace(0, 2 * np.pi, 33), np.array([0.0, 1.0]))
             ring = np.cos(angle) * axis[:, None, None] + np.sin(angle) * (
                 np.cos(phi)[None] * u[:, None, None] + np.sin(phi)[None] * v[:, None, None])
-            return ring * length[None]
+            return ring * length[None] + mount[:, None, None] * (1.0 - length[None])
+
+        def _dish(k: int):
+            """A paraboloid dish (f/D 0.4) at the top of the pedestal, opening towards the beam."""
+            axis = track[:, k] / np.linalg.norm(track[:, k])
+            helper = np.array([0.0, 0.0, 1.0]) if abs(axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            u = np.cross(axis, helper)
+            u /= np.linalg.norm(u)
+            v = np.cross(axis, u)
+            radius, focal = 0.1, 0.4 * 0.2
+            rho, phi = np.meshgrid(np.linspace(0.0, radius, 6), np.linspace(0, 2 * np.pi, 25))
+            surface = (mount[:, None, None] + rho[None] * (np.cos(phi)[None] * u[:, None, None]
+                                                           + np.sin(phi)[None] * v[:, None, None])
+                       + (rho ** 2 / (4 * focal))[None] * axis[:, None, None])
+            feed = np.stack([mount, mount + focal * axis])
+            return surface, feed
 
         region_colors = [mcolors.to_rgba(c) for c in ("#D95319", "#EDB120", "#9AA5B1")]
 
@@ -5217,6 +5235,13 @@ class LinkBudgetApp:
                 state["cone"].remove()
             x, y, z = _cone(k)
             state["cone"] = ax.plot_surface(x, y, z, color=color, alpha=0.35, linewidth=0, shade=False)
+            for artist in state.get("dish", ()):
+                artist.remove()
+            surface, feed = _dish(k)
+            state["dish"] = (
+                ax.plot_surface(*surface, color="#B8BEC6", edgecolor="#6B737C", linewidth=0.3, shade=True),
+                ax.plot(feed[:, 0], feed[:, 1], feed[:, 2], color="#4D4D4D", linewidth=1.2)[0],
+            )
             satellite.set_data_3d([track[0, k]], [track[1, k]], [track[2, k]])
             when = first + pd.Timedelta(seconds=float(position[k]) * step_s)
             text = f"{when:%Y-%m-%d %H:%M:%S} UTC · beam Az {az[k]:.1f}°, El {el[k]:.1f}°"
