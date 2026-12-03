@@ -2700,8 +2700,10 @@ class LinkBudgetApp:
         station_box = ttk.Frame(inputs)
         station_box.pack(side=tk.LEFT, anchor="n", padx=(10, 0))
         ttk.Label(station_box, text="Ground Stations (select one or more)").pack(anchor="w")
+        list_row = ttk.Frame(station_box)
+        list_row.pack(anchor="w", pady=(2, 0))
         self.stats_station_list = tk.Listbox(
-            station_box,
+            list_row,
             selectmode=tk.MULTIPLE,
             height=6,
             width=24,
@@ -2714,7 +2716,11 @@ class LinkBudgetApp:
             highlightthickness=1,
             highlightbackground=PALETTE["border"],
         )
-        self.stats_station_list.pack(anchor="w", pady=(2, 0))
+        self.stats_station_list.pack(side=tk.LEFT)
+        # Shown only when the catalogue is longer than the list (see _refresh_statistics_stations).
+        self.stats_station_scroll = ttk.Scrollbar(list_row, orient=tk.VERTICAL,
+                                                  command=self.stats_station_list.yview)
+        self.stats_station_list.configure(yscrollcommand=self.stats_station_scroll.set)
         _add_tooltip(
             self.stats_station_list,
             "The stations of the network. Each one uses its horizon mask and antenna diameter "
@@ -2935,6 +2941,8 @@ class LinkBudgetApp:
         self.stats_export_button.state(["disabled"])
         self.stats_pdf_button.state(["disabled"])
 
+    STATS_STATION_ROWS = 12
+
     def _refresh_statistics_stations(self) -> None:
         """Fill the station list of the Statistics tab, keeping the selection."""
 
@@ -2948,6 +2956,13 @@ class LinkBudgetApp:
             self.stats_station_list.insert(tk.END, name)
             if name in selected:
                 self.stats_station_list.selection_set(k)
+        # Every station in view: the list grows with the catalogue, with a scroll bar beyond 12.
+        count = len(calculations.GROUND_STATIONS)
+        self.stats_station_list.configure(height=max(3, min(count, self.STATS_STATION_ROWS)))
+        if count > self.STATS_STATION_ROWS:
+            self.stats_station_scroll.pack(side=tk.LEFT, fill=tk.Y)
+        else:
+            self.stats_station_scroll.pack_forget()
 
     def _statistics_signature(self):
         """What the statistics depend on, to tell when the results shown are out of date."""
