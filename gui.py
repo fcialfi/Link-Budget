@@ -454,59 +454,11 @@ def _info_icon(parent, text: str) -> ttk.Label:
 
 
 # Statistics tab: what each column of its tables means (tooltips over the headings).
-STATS_STATION_COLUMN_TIPS = {
-    "Station": "ground station of the network.",
-    "Antennas": "antennas of the site (ground_stations.csv); one used unless 'Use backup antennas' is ticked.",
-    "Served [min/day]": "minutes per day in which the station's antennas download a satellite.",
-    "Volume [MB/day]": "data downloaded through this station per day.",
-    "Busy [%]": "share of the antenna time in use.",
-    "Contention [min/day]": "minutes per day with more satellites usable at the station than antennas.",
-}
-STATS_SAT_COLUMN_TIPS = {
-    "Satellite": "satellite of the constellation.",
-    "Served [min/day]": "minutes per day in which a station downloads this satellite.",
-    "Conflicts [min/day]": "minutes per day in which the satellite is usable but every station is busy with others.",
-    "Volume [MB/day]": "data downloaded from this satellite per day.",
-    "Max On Board [MB]": "highest occupation of its on-board memory.",
-    "Latency mean/max [min]": "time from the sensing of the data to their arrival on ground: mean and maximum.",
-    "Within Req. [%]": "share of the data on ground within the latency requirement.",
-}
-STATS_DAY_COLUMN_TIPS = {
-    "Date": "day (UTC).",
-    "Contacts": "passes of the day.",
-    "Contact [min]": "minutes of contact of the day.",
-    "Usable [min]": "minutes with the margin at least the required margin.",
-    "Capacity [MB]": "data that the usable minutes can carry (information bit rate × usable time).",
-    "Downloaded [MB]": "data actually downloaded (at most the data on board).",
-    "Max Gap [min]": "longest time without contact in the day.",
-    "On Board [MB]": "data on board at the end of the day.",
-}
-STATS_PASS_COLUMN_TIPS = {
-    "Start (UTC)": "start of the contact.",
-    "End": "end of the contact.",
-    "Stations": "station(s) used during the contact.",
-    "Max El [deg]": "highest elevation of the satellite seen from the station.",
-    "Contact [min]": "duration of the contact.",
-    "Usable [min]": "minutes with the margin at least the required margin.",
-    "Capacity [MB]": "data that the usable minutes can carry.",
-    "Downloaded [MB]": "data actually downloaded in the contact.",
-    "Min Margin [dB]": "lowest margin of the contact: Eb/No minus the required Eb/No.",
-}
-STATS_INTERFERENCE_COLUMN_TIPS = {
-    "Satellite": "satellite of the pass.",
-    "Start (UTC)": "start of the pass over the interferer's station (above the minimum elevation).",
-    "End": "end of the pass.",
-    "Max El [deg]": "highest elevation of the pass.",
-    "Min Sep. [deg]": "smallest angle, during the pass, between the antenna axis (tracking the satellite) and the "
-                      "direction of the interferer: the angle at which the pattern gives the gain towards it.",
-    "Max Degr. [dB]": "largest loss of C/N0 due to the interference, 10 log(1 + I0/N0), at the worst sample "
-                      "(usually where the antenna points closest to the interferer).",
-    "Usable w/o [min]": "minutes with the margin at least the required margin, without the interferer.",
-    "Usable with [min]": "the same minutes with the interferer.",
-    "Lost [min]": "usable minutes lost to the interference (without minus with).",
-    "Min Margin w/o / with [dB]": "lowest margin of the pass (Eb/No minus the required Eb/No), without and with "
-                                  "the interferer; below the required margin the minutes are not usable.",
-}
+STATS_STATION_COLUMN_TIPS = statistics_report.COLUMN_NOTES["stations"]
+STATS_SAT_COLUMN_TIPS = statistics_report.COLUMN_NOTES["satellites"]
+STATS_DAY_COLUMN_TIPS = statistics_report.COLUMN_NOTES["days"]
+STATS_PASS_COLUMN_TIPS = statistics_report.COLUMN_NOTES["passes"]
+STATS_INTERFERENCE_COLUMN_TIPS = statistics_report.COLUMN_NOTES["interference"]
 
 class _TreeviewRowTooltip:
     """Hover tooltip showing a per-row text for a ``ttk.Treeview``.

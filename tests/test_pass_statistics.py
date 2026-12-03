@@ -239,6 +239,7 @@ def test_statistics_report_html_sections_and_3d(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "show3d(0)" in text and "15:30 #2" in text and "Passes: 2" in text
     assert "Per Station" not in text and "Inputs" not in text  # only the chosen sections
+    assert "<dl class='legend'>" in text and "usable minutes lost to the interference" in text  # column legend
 
     pdf = tmp_path / "report.pdf"
     statistics_report.build_statistics_report_pdf(str(pdf), result, context, sections={"summary"})

@@ -33,6 +33,11 @@ td { text-align: right; padding: 4px 7px; border-bottom: 1px solid #e3e7ec; whit
 th.l, td.l { text-align: left; }
 tr:nth-child(even) td { background: #f8fafc; }
 td a { color: #0b6bcb; font-weight: bold; text-decoration: none; cursor: pointer; }
+dl.legend { font-size: 12px; color: #4a5562; margin: 8px 0 0; display: grid;
+            grid-template-columns: max-content 1fr; gap: 2px 12px; }
+dl.legend dt { font-weight: bold; color: #1f2933; }
+dl.legend dd { margin: 0; }
+th[title] { cursor: help; }
 .scroll { max-height: 560px; overflow: auto; border: 1px solid #d5dbe2; }
 img.plot { width: 100%; background: #fff; border: 1px solid #d5dbe2; }
 footer { color: #8a96a3; font-size: 11px; text-align: center; margin-top: 30px; }
@@ -269,7 +274,10 @@ def build_statistics_report_html(file_path: str, result, context: StatisticsRepo
         if not spec["rows"]:
             continue
         left = spec["left_cols"]
-        head = "".join(f"<th class='{'l' if k < left else ''}'>{_e(h)}</th>" for k, h in enumerate(spec["head"]))
+        meaning = dict(spec.get("legend") or [])
+        head = "".join(f"<th class='{'l' if k < left else ''}'"
+                       + (f" title='{_e(h)}: {_e(meaning[h])}'" if h in meaning else "") + f">{_e(h)}</th>"
+                       for k, h in enumerate(spec["head"]))
         body = []
         for r, row in enumerate(spec["rows"]):
             cells = "".join(f"<td class='{'l' if k < left else ''}'>{_e(v)}</td>" for k, v in enumerate(row))
@@ -282,6 +290,13 @@ def build_statistics_report_html(file_path: str, result, context: StatisticsRepo
         wrap = len(spec["rows"]) > 25
         parts.append(("<div class='scroll'>" if wrap else "") + f"<table><thead><tr>{head}</tr></thead><tbody>"
                      + "".join(body) + "</tbody></table>" + ("</div>" if wrap else ""))
+        legend = list(spec.get("legend") or [])
+        if links:
+            legend.insert(0, ("3D", "opens the pass in 3D around the station, with the gain of the ground antenna "
+                                    "towards the interferer along the pass."))
+        if legend:
+            parts.append("<dl class='legend'>" + "".join(f"<dt>{_e(h)}</dt><dd>{_e(text)}</dd>"
+                                                         for h, text in legend) + "</dl>")
     parts.append("<footer>Exostaff · Link Budget Tool</footer></main>")
     if views and "interference" in sections:
         parts.append(_VIEWER)

@@ -36,6 +36,76 @@ class StatisticsReportContext:
 INTERFERENCE_HEAD = ["Satellite", "Start (UTC)", "End", "Max El [°]", "Min sep. [°]", "Max degr. [dB]",
                      "Usable w/o [min]", "Usable with [min]", "Lost [min]", "Min margin w/o / with [dB]"]
 
+# What each column means: the legend of the reports and the tooltips of the tables in the window (keyed by
+# the headings of the window; the report finds them by heading too, see column_legend).
+COLUMN_NOTES = {
+    "stations": {
+        "Station": "ground station of the network.",
+        "Antennas": "antennas of the site (ground_stations.csv); one used unless 'Use backup antennas' is ticked.",
+        "Served [min/day]": "minutes per day in which the station's antennas download a satellite.",
+        "Volume [MB/day]": "data downloaded through this station per day.",
+        "Busy [%]": "share of the antenna time in use.",
+        "Contention [min/day]": "minutes per day with more satellites usable at the station than antennas.",
+    },
+    "satellites": {
+        "Satellite": "satellite of the constellation.",
+        "Served [min/day]": "minutes per day in which a station downloads this satellite.",
+        "Conflicts [min/day]": "minutes per day in which the satellite is usable but every station is busy with others.",
+        "Volume [MB/day]": "data downloaded from this satellite per day.",
+        "Max On Board [MB]": "highest occupation of its on-board memory.",
+        "Latency mean/max [min]": "time from the sensing of the data to their arrival on ground: mean and maximum.",
+        "Within Req. [%]": "share of the data on ground within the latency requirement.",
+    },
+    "days": {
+        "Date": "day (UTC).",
+        "Contacts": "passes of the day.",
+        "Contact [min]": "minutes of contact of the day.",
+        "Usable [min]": "minutes with the margin at least the required margin.",
+        "Capacity [MB]": "data that the usable minutes can carry (information bit rate × usable time).",
+        "Downloaded [MB]": "data actually downloaded (at most the data on board).",
+        "Max Gap [min]": "longest time without contact in the day.",
+        "On Board [MB]": "data on board at the end of the day.",
+    },
+    "passes": {
+        "Start (UTC)": "start of the contact.",
+        "End": "end of the contact.",
+        "Stations": "station(s) used during the contact.",
+        "Max El [deg]": "highest elevation of the satellite seen from the station.",
+        "Contact [min]": "duration of the contact.",
+        "Usable [min]": "minutes with the margin at least the required margin.",
+        "Capacity [MB]": "data that the usable minutes can carry.",
+        "Downloaded [MB]": "data actually downloaded in the contact.",
+        "Min Margin [dB]": "lowest margin of the contact: Eb/No minus the required Eb/No.",
+    },
+    "interference": {
+        "Satellite": "satellite of the pass.",
+        "Start (UTC)": "start of the pass over the interferer's station (above the minimum elevation).",
+        "End": "end of the pass.",
+        "Max El [deg]": "highest elevation of the pass.",
+        "Min Sep. [deg]": "smallest angle, during the pass, between the antenna axis (tracking the satellite) and the "
+                          "direction of the interferer: the angle at which the pattern gives the gain towards it.",
+        "Max Degr. [dB]": "largest loss of C/N0 due to the interference, 10 log(1 + I0/N0), at the worst sample "
+                          "(usually where the antenna points closest to the interferer).",
+        "Usable w/o [min]": "minutes with the margin at least the required margin, without the interferer.",
+        "Usable with [min]": "the same minutes with the interferer.",
+        "Lost [min]": "usable minutes lost to the interference (without minus with).",
+        "Min Margin w/o / with [dB]": "lowest margin of the pass (Eb/No minus the required Eb/No), without and with "
+                                      "the interferer; below the required margin the minutes are not usable.",
+    },
+}
+COLUMN_NOTES["passes"]["Volume [MB]"] = COLUMN_NOTES["passes"]["Downloaded [MB]"]
+
+
+def _heading_key(heading: str) -> str:
+    return heading.lower().replace("[deg]", "[°]").strip()
+
+
+def column_legend(key: str, head) -> list:
+    """(heading, meaning) of each column of the ``key`` table that has a note, in the order of ``head``."""
+    notes = {_heading_key(h): text for h, text in COLUMN_NOTES.get(key, {}).items()}
+    return [(h, notes[_heading_key(h)]) for h in head if _heading_key(h) in notes]
+
+
 # The parts of the report that can be chosen (key, title), in their order in the report.
 SECTIONS = (
     ("summary", "Summary"),
@@ -52,7 +122,8 @@ ALL_SECTIONS = frozenset(key for key, _title in SECTIONS)
 
 def report_tables(result, context: "StatisticsReportContext") -> list:
     """The tables of the report, in order: dicts with key, title, note, head, rows, widths (fractions of the
-    page width, for the PDF) and left_cols (left-aligned columns). Shared by the PDF and the HTML reports."""
+    page width, for the PDF), left_cols (left-aligned columns) and legend ((heading, meaning) of the columns).
+    Shared by the PDF and the HTML reports."""
 
     tables = []
     if context.interference_note or context.interference_rows:
@@ -92,6 +163,8 @@ def report_tables(result, context: "StatisticsReportContext") -> list:
                _num(p.contact_min), _num(p.usable_min), _num(p.downloaded_mb, 1), _num(p.min_margin_db, 2)]
               for p in result.passes],
         widths=[0.17, 0.09, 0.27, 0.08, 0.09, 0.09, 0.11, 0.1], left_cols=3))
+    for spec in tables:
+        spec["legend"] = column_legend(spec["key"], spec["head"])
     return tables
 
 
@@ -133,6 +206,8 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
                              textColor=color(_TITLE), spaceBefore=10, spaceAfter=5),
         "body": base,
         "small": ParagraphStyle("small", parent=base, fontSize=8, leading=10.5, textColor=color(_MUTED)),
+        "legend": ParagraphStyle("legend", parent=base, fontSize=7.5, leading=9.5, textColor=color(_MUTED),
+                                 leftIndent=8, firstLineIndent=-8),
         "cell": ParagraphStyle("cell", parent=base, fontSize=8, leading=10),
         "cell_right": ParagraphStyle("cell_right", parent=base, fontSize=8, leading=10, alignment=TA_RIGHT),
         "head": ParagraphStyle("head", parent=base, fontName="Helvetica-Bold", fontSize=8, leading=10),
@@ -229,6 +304,10 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
             flowables += [Paragraph(_rich(note), styles["small"]), Spacer(1, 1.5 * mm)]
         if rows:
             flowables.append(table(spec["head"], rows, spec["widths"], left_cols=spec["left_cols"]))
+            if spec["legend"]:
+                flowables.append(Spacer(1, 1.5 * mm))
+                flowables += [Paragraph(f"<b>{_rich(h)}</b>: {_rich(text)}", styles["legend"])
+                              for h, text in spec["legend"]]
         story += section(spec["title"], *flowables)
 
     header_text = "Link Budget Tool  ·  Statistics Report" + (f"  ·  {context.project}" if context.project else "")
