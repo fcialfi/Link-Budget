@@ -720,6 +720,31 @@ def _style_skyplot_axes(ax) -> None:
     ax.grid(True, linewidth=0.5)
 
 
+FORM_LABEL_WIDTH = 15  # characters: the label column of the Orbit & Passes sections
+
+
+def _form_row(parent, label: str, pady=(0, 6), font=None) -> ttk.Frame:
+    """A row of a form section: the label in the common label column, the widgets packed after it."""
+
+    row = ttk.Frame(parent)
+    row.pack(fill=tk.X, pady=pady)
+    kwargs = {"font": font} if font is not None else {}
+    ttk.Label(row, text=label, width=FORM_LABEL_WIDTH, anchor="w", **kwargs).pack(side=tk.LEFT, padx=(5, 6))
+    return row
+
+
+def _form_note(parent, textvariable, foreground=None, pady=(0, 6), wraplength=1050) -> ttk.Label:
+    """A grey status line aligned under the fields of a form section (the label column left empty)."""
+
+    row = ttk.Frame(parent)
+    row.pack(fill=tk.X, pady=pady)
+    ttk.Label(row, text="", width=FORM_LABEL_WIDTH).pack(side=tk.LEFT, padx=(5, 6))
+    label = ttk.Label(row, textvariable=textvariable, foreground=foreground or PALETTE["text_muted"],
+                      wraplength=wraplength, justify="left")
+    label.pack(side=tk.LEFT, anchor="w")
+    return label
+
+
 def _compass(azimuth_deg: float) -> str:
     """8-point compass direction (N, NE, E, ...) of an azimuth from North clockwise."""
     return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[int(((azimuth_deg % 360.0) + 22.5) // 45.0) % 8]
@@ -7603,9 +7628,9 @@ class LinkBudgetApp:
         select_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         combo_line = ttk.Frame(select_row)
         combo_line.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(combo_line, text="Satellite", width=12).pack(side=tk.LEFT, padx=5)
+        ttk.Label(combo_line, text="Satellite", width=FORM_LABEL_WIDTH, anchor="w").pack(side=tk.LEFT, padx=(5, 6))
         self.satellite_combo = ttk.Combobox(combo_line, state="readonly", width=60)
-        self.satellite_combo.pack(side=tk.LEFT, padx=(6, 12))
+        self.satellite_combo.pack(side=tk.LEFT, padx=(0, 12))
         mission_btn = ttk.Button(combo_line, text="Mission Parameters...", command=self.edit_mission_parameters)
         mission_btn.pack(side=tk.LEFT)
         _add_tooltip(mission_btn, "Show and edit all the parameters of the selected mission "
@@ -7617,9 +7642,7 @@ class LinkBudgetApp:
             "is available; without it, the contact analysis only.",
         )
         self.mission_status_var = tk.StringVar(value="")
-        ttk.Label(
-            select_row, textvariable=self.mission_status_var, foreground=PALETTE["text_muted"], wraplength=1100
-        ).pack(side=tk.TOP, anchor="w", padx=5, pady=(4, 0))
+        _form_note(select_row, self.mission_status_var, pady=(4, 0))
         select_row.grid_remove()
         self.satellite_frame_rows["select"] = select_row
 
@@ -7638,28 +7661,28 @@ class LinkBudgetApp:
         orbit_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
 
         def _orbit_field(row, label, var, width, tip):
-            ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(6, 4))
+            ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 4))
             entry = ttk.Entry(row, textvariable=var, width=width)
-            entry.pack(side=tk.LEFT)
+            entry.pack(side=tk.LEFT, padx=(0, 14))
             entry.bind("<KeyRelease>", lambda _e: self.set_analysis_stale())
             _add_tooltip(entry, tip)
             return entry
 
         line1 = ttk.Frame(orbit_row)
         line1.pack(fill=tk.X)
-        ttk.Label(line1, text="Custom orbit", width=12).pack(side=tk.LEFT, padx=5)
+        ttk.Label(line1, text="Custom orbit", width=FORM_LABEL_WIDTH, anchor="w").pack(side=tk.LEFT, padx=(5, 6))
         _orbit_field(line1, "Altitude (km)", self.orbit_alt_var, 7,
                      "Mean semi-major axis minus the equatorial radius (6378.137 km).")
         _orbit_field(line1, "Ecc.", self.orbit_ecc_var, 9, "Mean eccentricity (0 for a circular orbit).")
         _orbit_field(line1, "ω (°)", self.orbit_argp_var, 5, "Mean argument of perigee (90° for a frozen orbit).")
         _orbit_field(line1, "Inclination (°)", self.orbit_inc_var, 7,
                      "Empty: sun-synchronous orbit, inclination computed from the altitude.")
-        ttk.Button(line1, text="Generate TLE", command=self.generate_custom_tle).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(line1, text="Generate TLE", command=self.generate_custom_tle).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(line1, text="Show Constellation", command=self.show_constellation).pack(side=tk.LEFT, padx=(6, 0))
 
         line2 = ttk.Frame(orbit_row)
-        line2.pack(fill=tk.X, pady=(4, 0))
-        ttk.Label(line2, text="Constellation", width=12).pack(side=tk.LEFT, padx=5)
+        line2.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(line2, text="Constellation", width=FORM_LABEL_WIDTH, anchor="w").pack(side=tk.LEFT, padx=(5, 6))
         planes_entry = _orbit_field(
             line2, "Planes, LTAN (hh:mm, …)", self.orbit_planes_var, 22,
             "Local time of the ascending node of each orbital plane, separated by commas, e.g. "
@@ -7680,7 +7703,8 @@ class LinkBudgetApp:
         )
         extra_entry.bind("<FocusOut>", lambda _e: self._refresh_orbit_choices(), add="+")
         extra_entry.bind("<Return>", lambda _e: self._refresh_orbit_choices(), add="+")
-        ttk.Label(line2, text="Analyse: plane").pack(side=tk.LEFT, padx=(18, 4))
+        ttk.Separator(line2, orient="vertical").pack(side=tk.LEFT, fill=tk.Y, padx=(0, 14))
+        ttk.Label(line2, text="Analyse: plane").pack(side=tk.LEFT, padx=(0, 4))
         self.orbit_ltan_combo = ttk.Combobox(line2, textvariable=self.orbit_ltan_var, width=6, state="readonly")
         self.orbit_ltan_combo.pack(side=tk.LEFT)
         ttk.Label(line2, text="sat #").pack(side=tk.LEFT, padx=(6, 4))
@@ -7695,9 +7719,9 @@ class LinkBudgetApp:
 
         name_row = ttk.Frame(project_frame)
         name_row.grid(row=2, column=0, sticky="ew")
-        ttk.Label(name_row, text="Project Name", width=12).pack(side=tk.LEFT, padx=5)
+        ttk.Label(name_row, text="Project name", width=FORM_LABEL_WIDTH, anchor="w").pack(side=tk.LEFT, padx=(5, 6))
         project_entry = ttk.Entry(name_row, textvariable=self.project_var, width=40)
-        project_entry.pack(side=tk.LEFT, padx=(6, 12))
+        project_entry.pack(side=tk.LEFT, padx=(0, 12))
         ttk.Label(
             name_row,
             text="Shown in the window title and in the reports; saved in the parameters file.",
@@ -7706,14 +7730,14 @@ class LinkBudgetApp:
 
         # Link budget parameters and satellite antenna pattern of the mission.
         files_row = ttk.Frame(project_frame)
-        files_row.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(files_row, text="Mission files", width=12).pack(side=tk.LEFT, padx=5)
+        files_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        ttk.Label(files_row, text="Mission files", width=FORM_LABEL_WIDTH, anchor="w").pack(side=tk.LEFT, padx=(5, 6))
         load_params_btn = ttk.Button(
             files_row,
             text="Import Link Budget Parameters (.json)...",
             command=self.load_parameters_from_file,
         )
-        load_params_btn.pack(side=tk.LEFT, padx=(6, 0))
+        load_params_btn.pack(side=tk.LEFT)
         _add_tooltip(
             load_params_btn,
             "Fills EIRP, G/T, bit rate, roll-off and the other downlink/uplink fields from a saved JSON file, "
@@ -7744,10 +7768,9 @@ class LinkBudgetApp:
         )
         ttk.Button(files_row, text="Show Antenna Gain", command=self.show_antenna_pattern).pack(side=tk.LEFT)
         self.pattern_file_var = tk.StringVar(value="Pattern: built-in example (no file loaded)")
-        self.pattern_info_label = ttk.Label(
-            project_frame, textvariable=self.pattern_file_var, foreground=PALETTE["text_muted"], wraplength=1100
-        )
-        self.pattern_info_label.grid(row=4, column=0, sticky="w", padx=5, pady=(4, 0))
+        pattern_note = ttk.Frame(project_frame)
+        pattern_note.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        self.pattern_info_label = _form_note(pattern_note, self.pattern_file_var, pady=0)
         # Kept for the code that sets it; the path is shown in the line under the satellite.
         self.param_file_var = tk.StringVar(value="Parameters: none loaded")
 
@@ -7756,28 +7779,26 @@ class LinkBudgetApp:
         # --- TLE Section ---
         tle_frame = ttk.LabelFrame(main_frame, text="2 · Orbit (TLE)", padding=10)
         tle_frame.pack(fill=tk.X, pady=5)
-        owner_row = ttk.Frame(tle_frame)
-        owner_row.grid(row=0, column=0, columnspan=2, sticky="w", padx=5, pady=(0, 6))
-        ttk.Label(owner_row, text="TLE of:", font=bold_font).pack(side=tk.LEFT)
+        owner_row = _form_row(tle_frame, "TLE of")
         self.tle_owner_var = tk.StringVar(value="no TLE")
         self.tle_owner_label = ttk.Label(owner_row, textvariable=self.tle_owner_var, font=bold_font,
                                          foreground=PALETTE["text_muted"])
-        self.tle_owner_label.pack(side=tk.LEFT, padx=(6, 0))
+        self.tle_owner_label.pack(side=tk.LEFT)
         _add_tooltip(self.tle_owner_label, "The satellite these two lines describe: the pass analysis, the Downlink "
                                            "and Uplink tabs use it. For a constellation, change it with Analyse: "
                                            "plane / sat # above.")
-        ttk.Label(tle_frame, text="TLE Line 1").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-        self.tle1_entry = ttk.Entry(tle_frame, width=80)
-        self.tle1_entry.grid(row=1, column=1, sticky="ew", padx=5, pady=2)
+        line_row = _form_row(tle_frame, "Line 1", pady=(0, 4))
+        self.tle1_entry = ttk.Entry(line_row, width=80)
+        self.tle1_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         self.tle1_entry.bind("<KeyRelease>", lambda event: self.set_analysis_stale())
-        ttk.Label(tle_frame, text="TLE Line 2").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-        self.tle2_entry = ttk.Entry(tle_frame, width=80)
-        self.tle2_entry.grid(row=2, column=1, sticky="ew", padx=5, pady=2)
+        line_row = _form_row(tle_frame, "Line 2")
+        self.tle2_entry = ttk.Entry(line_row, width=80)
+        self.tle2_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         self.tle2_entry.bind("<KeyRelease>", lambda event: self.set_analysis_stale())
-        tle_buttons = ttk.Frame(tle_frame)
-        tle_buttons.grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=(6, 0))
+        tle_buttons = _form_row(tle_frame, "Source")
         ttk.Button(tle_buttons, text="Load TLE from file", command=self.load_tle_from_file).pack(side=tk.LEFT)
-        ttk.Label(tle_buttons, text="NORAD ID").pack(side=tk.LEFT, padx=(24, 6))
+        ttk.Separator(tle_buttons, orient="vertical").pack(side=tk.LEFT, fill=tk.Y, padx=14)
+        ttk.Label(tle_buttons, text="NORAD ID").pack(side=tk.LEFT, padx=(0, 4))
         norad_entry = ttk.Entry(tle_buttons, textvariable=self.norad_var, width=8)
         norad_entry.pack(side=tk.LEFT)
         self.tle_download_button = ttk.Button(tle_buttons, text="Download TLE", command=self.download_tle)
@@ -7787,55 +7808,49 @@ class LinkBudgetApp:
             "Download the latest TLE of this NORAD ID (from SatNOGS, or N2YO when SatNOGS does not have it) and save it in the tle.txt of the mission.",
         )
         self.tle_file_var = tk.StringVar(value="TLE: none loaded")
-        self.tle_info_label = ttk.Label(
-            tle_frame, textvariable=self.tle_file_var, foreground=PALETTE["text_muted"], wraplength=1100,
-            justify="left",
-        )
-        self.tle_info_label.grid(row=4, column=0, columnspan=2, sticky="w", padx=5, pady=(4, 0))
-        tle_frame.grid_columnconfigure(1, weight=1)
+        self.tle_info_label = _form_note(tle_frame, self.tle_file_var, pady=0)
 
         # --- Ground station and date ---
         obs_frame = ttk.LabelFrame(main_frame, text="3 · Ground Station & Date", padding=10)
         obs_frame.pack(fill=tk.X, pady=5)
-        obs_frame.grid_columnconfigure(0, weight=1)
-
-        pass_row = ttk.Frame(obs_frame)
-        pass_row.grid(row=0, column=0, sticky="ew", padx=5)
-        # Date, station and minimum elevation of the contacts.
-        ttk.Label(pass_row, text="Date (YYYY-MM-DD)").pack(side=tk.LEFT)
-        self.date_entry = ttk.Entry(pass_row, width=15)
-        self.date_entry.pack(side=tk.LEFT, padx=(6, 24))
+        date_row = _form_row(obs_frame, "Date (UTC)")
+        self.date_entry = ttk.Entry(date_row, width=15)
+        self.date_entry.pack(side=tk.LEFT)
         self.date_entry.insert(0, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
         self.date_entry.bind("<KeyRelease>", lambda event: self.set_analysis_stale())
+        ttk.Label(date_row, text="YYYY-MM-DD, the day analysed from 00:00 UTC",
+                  foreground=PALETTE["text_muted"]).pack(side=tk.LEFT, padx=(10, 0))
 
-        ttk.Label(pass_row, text="Ground Station").pack(side=tk.LEFT)
+        station_row = _form_row(obs_frame, "Ground station")
         initial_stations = list(calculations.GROUND_STATIONS.keys())
         self.gs_var = tk.StringVar(value=initial_stations[0] if initial_stations else "")
         self.gs_menu = ttk.Combobox(
-            pass_row, textvariable=self.gs_var, values=initial_stations, state="readonly", width=15
+            station_row, textvariable=self.gs_var, values=initial_stations, state="readonly", width=22
         )
-        self.gs_menu.pack(side=tk.LEFT, padx=(6, 12))
+        self.gs_menu.pack(side=tk.LEFT, padx=(0, 14))
         self.gs_menu.bind(
             "<<ComboboxSelected>>", lambda event: (self.set_analysis_stale(), self._update_mask_label())
         )
-
         load_gs_btn = ttk.Button(
-            pass_row, text="Load Ground Stations...", command=self.load_ground_stations_from_file
+            station_row, text="Load Ground Stations...", command=self.load_ground_stations_from_file
         )
         load_gs_btn.pack(side=tk.LEFT)
-        ttk.Label(pass_row, text="Min Elevation [deg]").pack(side=tk.LEFT, padx=(24, 6))
-        self.min_el_entry = ttk.Entry(pass_row, width=6)
+        stations_btn = ttk.Button(station_row, text="Edit Stations...", command=self.edit_ground_stations)
+        stations_btn.pack(side=tk.LEFT, padx=(6, 0))
+        self.gs_file_var = tk.StringVar(value="Ground stations: none loaded")
+        _form_note(obs_frame, self.gs_file_var)
+
+        elevation_row = _form_row(obs_frame, "Min elevation [°]")
+        self.min_el_entry = ttk.Entry(elevation_row, width=8)
         self.min_el_entry.insert(0, f"{MIN_ELEVATION_DEG:g}")
-        self.min_el_entry.pack(side=tk.LEFT)
+        self.min_el_entry.pack(side=tk.LEFT, padx=(0, 14))
         self.min_el_entry.bind("<KeyRelease>", lambda event: self.set_analysis_stale())
         _add_tooltip(
             self.min_el_entry,
             "A pass counts as a contact above this elevation and above the station's horizon mask.",
         )
-        mask_btn = ttk.Button(pass_row, text="Horizon Mask", command=self.show_horizon_mask)
-        mask_btn.pack(side=tk.LEFT, padx=(12, 0))
-        stations_btn = ttk.Button(pass_row, text="Edit Stations...", command=self.edit_ground_stations)
-        stations_btn.pack(side=tk.LEFT, padx=(6, 0))
+        mask_btn = ttk.Button(elevation_row, text="Horizon Mask", command=self.show_horizon_mask)
+        mask_btn.pack(side=tk.LEFT)
         _add_tooltip(stations_btn, "Show and edit the ground station catalogue (ground_stations.csv) as a "
                                    "table: position, antenna diameter, own G/T and Tsys, number of antennas.")
         _add_tooltip(
@@ -7850,26 +7865,17 @@ class LinkBudgetApp:
             "choices in the Ground Station dropdown above. Edit Stations... edits the catalogue as a table.",
         )
 
-        self.gs_file_var = tk.StringVar(value="Ground stations: none loaded")
-        ttk.Label(obs_frame, textvariable=self.gs_file_var, foreground=PALETTE["text_muted"]).grid(
-            row=1, column=0, sticky="w", padx=5, pady=(6, 0)
-        )
         self.mask_var = tk.StringVar(value="")
-        ttk.Label(obs_frame, textvariable=self.mask_var, foreground=PALETTE["text_muted"]).grid(
-            row=2, column=0, sticky="w", padx=5, pady=(2, 0)
-        )
-        ttk.Separator(obs_frame, orient="horizontal").grid(row=3, column=0, sticky="ew", pady=8)
-        sim_parent = ttk.Frame(obs_frame)
-        sim_parent.grid(row=4, column=0, sticky="ew", padx=5)
-        sim_row = ttk.Frame(sim_parent)
-        sim_row.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(sim_row, text="Simultaneous with station:").pack(side=tk.LEFT)
+        _form_note(obs_frame, self.mask_var)
+
+        ttk.Separator(obs_frame, orient="horizontal").pack(fill=tk.X, padx=5, pady=(2, 8))
+        sim_row = _form_row(obs_frame, "Simultaneous", pady=0)
         self.sim_station_var = tk.StringVar(value=SIM_NONE)
         sim_box = ttk.Combobox(
-            sim_row, textvariable=self.sim_station_var, state="readonly", width=24,
+            sim_row, textvariable=self.sim_station_var, state="readonly", width=22,
             postcommand=lambda: sim_box.configure(values=[SIM_NONE] + sorted(calculations.GROUND_STATIONS)),
         )
-        sim_box.pack(side=tk.LEFT, padx=6)
+        sim_box.pack(side=tk.LEFT, padx=(0, 8))
         sim_box.bind("<<ComboboxSelected>>", self._simultaneous_changed)
         ttk.Label(sim_row, text="above").pack(side=tk.LEFT)
         sim_el = _PlaceholderEntry(sim_row, "e.g. 3", width=7)
@@ -7893,8 +7899,9 @@ class LinkBudgetApp:
         sim_common.pack(side=tk.LEFT, padx=(0, 6))
         _add_tooltip(sim_common, "Contacts, plots, tables and link budgets only over the minutes in which the "
                                  "satellite also sees the station chosen (e.g. while it dumps to it).")
-        _add_tooltip(sim_box, "A second station, e.g. the one the satellite dumps to: the contact table gives "
-                              "the minutes of each contact during which the satellite sees both stations.")
+        _add_tooltip(sim_box, "Simultaneous with station: a second station, e.g. the one the satellite dumps to. "
+                              "The contact table gives the minutes of each contact during which the satellite "
+                              "sees both stations.")
         self.sim_visible = None
         self._sim_inputs = None
         self._analysis = None
@@ -7903,8 +7910,7 @@ class LinkBudgetApp:
         # --- Pass analysis (shared by the Downlink and Uplink tabs) ---
         passes_frame = ttk.LabelFrame(main_frame, text="4 · Pass Analysis", padding=10)
         passes_frame.pack(fill=tk.X, pady=5)
-        passes_row = ttk.Frame(passes_frame)
-        passes_row.pack(fill=tk.X, padx=5)
+        passes_row = _form_row(passes_frame, "Analysis", pady=0)
         self.start_refresh_button = ttk.Button(
             passes_row,
             text="Start/Refresh Analysis",
@@ -7929,13 +7935,17 @@ class LinkBudgetApp:
             justify="left",
         ).pack(side=tk.LEFT, padx=(14, 0))
 
+        # Shown only in contact-analysis mode (no link budget parameters).
         self.contact_mode_var = tk.StringVar(value="")
-        ttk.Label(passes_frame, textvariable=self.contact_mode_var, foreground=PALETTE["warning"]).pack(
-            anchor="w", padx=5, pady=(4, 0)
-        )
+        mode_label = _form_note(passes_frame, self.contact_mode_var, foreground=PALETTE["warning"], pady=(6, 0))
+        mode_row = mode_label.master
+        mode_row.pack_forget()
+        self.contact_mode_var.trace_add(
+            "write", lambda *_a: mode_row.pack(fill=tk.X, pady=(6, 0), after=passes_row)
+            if self.contact_mode_var.get() else mode_row.pack_forget())
         # Contact table (left) with the interferer check under it, sky plot (right).
         results = ttk.Frame(passes_frame)
-        results.pack(fill=tk.X, padx=5, pady=(10, 0))
+        results.pack(fill=tk.X, padx=5, pady=(12, 0))
         results.grid_columnconfigure(0, weight=1)
         contact_frame = ttk.Frame(results)
         contact_frame.grid(row=0, column=0, sticky="new")
