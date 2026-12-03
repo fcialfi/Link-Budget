@@ -300,3 +300,22 @@ def test_products_in_the_statistics():
     day = {"S1": {"G": _sat_day([0, 0, 0, 0, 0, 1])}}
     c_start = ps.simulate_constellation([day], product_s=1800, product_reference="start", **kwargs)
     assert c_start.summary["mean_latency_min"] == pytest.approx(45.0)
+
+
+def test_interference_passes_minutes_lost():
+    start = datetime.datetime(2026, 12, 3, tzinfo=datetime.timezone.utc)
+    visible = np.array([0, 1, 1, 1, 1, 0, 0, 1, 1, 0], dtype=bool)
+    elevation = np.array([0, 5, 20, 30, 10, 0, 0, 8, 9, 0], dtype=float)
+    margin = np.array([np.nan, -2.0, 1.0, 4.0, 0.5, np.nan, np.nan, 3.0, 3.0, np.nan])  # with the interference
+    degradation = np.array([np.nan, 5.0, 2.0, 0.5, 1.0, np.nan, np.nan, 0.2, 0.2, np.nan])
+    separation = np.array([90, 3.0, 10.0, 40.0, 20.0, 90, 90, 60.0, 61.0, 90], dtype=float)
+    passes = ps.interference_passes("SAT", "GS", start, 30.0, elevation, visible, margin,
+                                                 degradation, separation, min_margin_db=1.0)
+    assert len(passes) == 2
+    first, second = passes
+    assert first.start == start + datetime.timedelta(seconds=30) and first.end == start + datetime.timedelta(seconds=120)
+    assert first.max_elevation_deg == 30.0 and first.min_separation_deg == 3.0 and first.max_degradation_db == 5.0
+    # Margins without: 3, 3, 4.5, 1.5 -> 4 samples usable; with: 1, 4 -> 2 samples (30 s each).
+    assert first.usable_without_min == 2.0 and first.usable_with_min == 1.0 and first.lost_min == 1.0
+    assert first.min_margin_with_db == -2.0 and first.min_margin_without_db == 1.5
+    assert second.lost_min == 0.0 and second.max_degradation_db == 0.2

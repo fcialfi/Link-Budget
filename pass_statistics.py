@@ -739,3 +739,70 @@ def simulate_constellation(
             )
     result.summary = summary
     return result
+
+
+@dataclass
+class InterferencePass:
+    """One pass of one satellite over the station of an interferer, with and without it."""
+
+    satellite: str
+    station: str
+    start: datetime.datetime
+    end: datetime.datetime
+    max_elevation_deg: float
+    min_separation_deg: float  # closest angle between the interferer and the antenna axis
+    max_degradation_db: float  # largest C/N0 loss from the interference
+    usable_without_min: float
+    usable_with_min: float
+    min_margin_without_db: float
+    min_margin_with_db: float
+
+    @property
+    def lost_min(self) -> float:
+        return self.usable_without_min - self.usable_with_min
+
+
+def interference_passes(
+    satellite: str,
+    station: str,
+    start: datetime.datetime,
+    step_s: float,
+    elevation_deg,
+    visible,
+    margin_db,
+    degradation_db,
+    separation_deg,
+    min_margin_db: float = 0.0,
+) -> list[InterferencePass]:
+    """The passes of one day of samples, with the minutes usable with and without the interference.
+
+    ``margin_db`` includes the interference; without it the margin is higher by ``degradation_db`` (the
+    interference only adds noise, so it lowers C/N0 and Eb/No by exactly that).
+    """
+    visible = np.asarray(visible, dtype=bool)
+    if not visible.any():
+        return []
+    elevation = np.asarray(elevation_deg, dtype=float)
+    margin = np.asarray(margin_db, dtype=float)
+    degradation = np.nan_to_num(np.asarray(degradation_db, dtype=float), nan=0.0)
+    separation = np.asarray(separation_deg, dtype=float)
+    clean = margin + degradation
+    edges = np.diff(np.concatenate([[0], visible.astype(int), [0]]))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    minutes = step_s / 60.0
+    passes = []
+    for first, last in zip(starts, ends):
+        rows = slice(first, last)
+        passes.append(InterferencePass(
+            satellite, station,
+            start + datetime.timedelta(seconds=float(first * step_s)),
+            start + datetime.timedelta(seconds=float((last - 1) * step_s)),
+            float(np.nanmax(elevation[rows])),
+            float(np.nanmin(separation[rows])),
+            float(np.nanmax(degradation[rows])),
+            float(np.sum(np.nan_to_num(clean[rows], nan=-np.inf) >= min_margin_db) * minutes),
+            float(np.sum(np.nan_to_num(margin[rows], nan=-np.inf) >= min_margin_db) * minutes),
+            float(np.nanmin(clean[rows])),
+            float(np.nanmin(margin[rows])),
+        ))
+    return passes
