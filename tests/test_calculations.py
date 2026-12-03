@@ -1308,3 +1308,27 @@ def test_enu_unit_vector():
     assert np.allclose(v[:, 1], [1.0, 0.0, 0.0])  # East
     assert np.allclose(v[:, 2], [0.0, 0.0, 1.0], atol=1e-12)  # zenith
     assert np.allclose(np.linalg.norm(v, axis=0), 1.0)
+
+
+def test_s465_phi_min_both_regimes():
+    # 3 m at 1.707 GHz: D/λ = 17.1 < 50, φmin = max(2°, 114 (D/λ)^-1.09) = 5.17°.
+    assert calculations.s465_phi_min_deg(3.0, 1.707) == pytest.approx(114 * (3.0 / (299792458 / 1.707e9)) ** -1.09)
+    assert calculations.s465_phi_min_deg(3.0, 1.707) == pytest.approx(5.17, abs=0.01)
+    # 9 m at 12 GHz: D/λ = 360 ≥ 50, φmin = max(1°, 100 λ/D) = 1°.
+    assert calculations.s465_phi_min_deg(9.0, 12.0) == pytest.approx(1.0)
+
+
+def test_s465_gain_envelope():
+    peak = calculations.dish_peak_gain_dbi(3.0, 1.707)
+    assert peak == pytest.approx(32.4, abs=0.1)
+    gain = calculations.s465_gain_dbi([0.0, 10.0, 30.0, 60.0, 180.0], peak, 3.0, 1.707)
+    assert gain[0] == pytest.approx(peak)
+    assert gain[1] == pytest.approx(32.0 - 25.0 * np.log10(10.0))
+    assert gain[2] == pytest.approx(32.0 - 25.0 * np.log10(30.0))
+    assert gain[3] == pytest.approx(-10.0) and gain[4] == pytest.approx(-10.0)
+    edge = calculations.s465_main_lobe_edge_deg(peak, 3.0, 1.707)
+    assert 0.0 < edge < calculations.s465_phi_min_deg(3.0, 1.707)
+    # Continuous at the edge of the main lobe; never above the peak.
+    near = calculations.s465_gain_dbi([edge - 1e-6, edge + 1e-6], peak, 3.0, 1.707)
+    assert near[0] == pytest.approx(near[1], abs=1e-3)
+    assert np.all(calculations.s465_gain_dbi(np.linspace(0, 180, 1801), peak, 3.0, 1.707) <= peak + 1e-9)

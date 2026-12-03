@@ -4136,6 +4136,33 @@ class LinkBudgetApp:
             raise ValueError("Interferer: the distance must be between 0° and 90°.")
         return az, el, radius
 
+    def _ground_antenna(self) -> tuple[float, float, float, str]:
+        """(diameter m, downlink frequency GHz, peak gain dBi, where the peak gain comes from) of the ground antenna.
+
+        The peak gain is the G/T of the station plus its system noise temperature (as for the Sun noise of
+        the pass analysis); without them, a dish of 60 % efficiency.
+        """
+
+        name = self.gs_var.get()
+        d_text = self.d_gs_entry.get().strip()
+        try:
+            diameter = calculations.GROUND_STATION_DIAMETERS.get(name) or (float(d_text) if d_text else 3.0)
+        except ValueError:
+            diameter = 3.0
+        try:
+            freq = float(self.freq_entry.get())
+        except ValueError:
+            freq = 2.0
+        try:
+            link = self._link_inputs()
+            station = self._station(name)
+            peak = link.gt_for(station) + 10.0 * np.log10(link.gt_model_for(station)["tsys_ref_k"])
+            source = "G/T + 10 log Tsys of the station"
+        except Exception:
+            peak = calculations.dish_peak_gain_dbi(diameter, freq)
+            source = "dish, 60 % efficiency"
+        return diameter, freq, float(peak), source
+
     def _beam_half_width_deg(self) -> float:
         """Half the 3 dB beamwidth of the ground antenna (70 λ/D at the downlink frequency); 2° when unknown."""
 
@@ -4180,23 +4207,37 @@ class LinkBudgetApp:
         if interferer is not None:
             separation = calculations.angular_separation_deg(el, az, interferer[1], interferer[0])
         name = self.gs_var.get()
+        diameter, freq, peak_gain, peak_source = self._ground_antenna()
+        main_edge = calculations.s465_main_lobe_edge_deg(peak_gain, diameter, freq)
+        phi_min = calculations.s465_phi_min_deg(diameter, freq)
+
+        def _gain(angle):
+            return calculations.s465_gain_dbi(angle, peak_gain, diameter, freq)
+
+        def _region(angle: float) -> str:
+            return "main lobe" if angle < main_edge else "side lobes" if angle < 48.0 else "back (-10 dBi)"
 
         popup = tk.Toplevel(self.root)
         popup.title(f"3D Beam View – {name}, pass {index + 1}")
-        popup.geometry("900x860")
+        popup.geometry("1150x820")
         ttk.Label(
             popup,
             text=(f"Station at the centre (East, North, Up); the dome is the sky, the blue line the pass "
                   f"{start:%H:%M}–{end:%H:%M} UTC. The cone is the ground antenna beam, half-angle {half_width:.2f}°"
                   + (" (the 'Within' zone of the interferer)" if interferer is not None else " (half the 3 dB beamwidth)")
                   + ". Drag to rotate; move the slider to follow the pass. 'Beam ×5' widens the cone in the "
-                    "drawing only, to see a narrow beam."),
-            wraplength=860, justify="left",
+                    "drawing only, to see a narrow beam. 'S.465 pattern': the ground antenna gain around the beam, "
+                    "distance from the station proportional to the gain in dB above -20 dBi: main lobe (orange, to "
+                    f"{main_edge:.1f}°), side-lobe envelope 32 - 25 log φ (yellow, φmin {phi_min:.2f}° to 48°), "
+                    f"-10 dBi beyond (grey). Peak gain {peak_gain:.1f} dBi ({peak_source}). S.465 is an envelope of "
+                    "the side-lobe peaks, for 2–31 GHz" + (": an approximation at this frequency." if not 2.0 <= freq <= 31.0
+                                                          else ".")),
+            wraplength=1110, justify="left",
         ).pack(anchor="w", padx=10, pady=(8, 0))
-        fig = Figure(figsize=(9, 8.2))
+        fig = Figure(figsize=(11.5, 7.6))
         canvas = FigureCanvasTkAgg(fig, master=popup)
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        ax = fig.add_axes([0.0, 0.1, 1.0, 0.84], projection="3d")
+        ax = fig.add_axes([0.0, 0.1, 0.66, 0.8], projection="3d")
 
         # Sky dome, ground and compass points.
         u_grid, v_grid = np.mgrid[0:2 * np.pi:37j, 0:np.pi / 2:10j]
@@ -4241,8 +4282,8 @@ class LinkBudgetApp:
         ax.view_init(elev=28, azim=-60)
 
         satellite = ax.plot([], [], [], "o", color=MATLAB_COLORS["blue"], markersize=8)[0]
-        state = {"cone": None, "wide": False}
-        title = ax.set_title("", fontsize=9)
+        state = {"cone": None, "pattern": None, "wide": False, "s465": True}
+        title = fig.suptitle("", fontsize=9, y=0.975)
 
         def _cone(k: int):
             axis = track[:, k]
@@ -4256,33 +4297,88 @@ class LinkBudgetApp:
                 np.cos(phi)[None] * u[:, None, None] + np.sin(phi)[None] * v[:, None, None])
             return ring * length[None]
 
+        # S.465 radiation solid: distance from the station along each direction proportional to the gain in
+        # dB above a floor, so the main lobe is a spike towards the satellite and the side lobes a skirt.
+        floor_db = -20.0
+        pattern_angles = np.concatenate([np.linspace(0.0, 12.0, 49), np.linspace(14.0, 180.0, 84)])
+        pattern_length = 0.95 * (_gain(pattern_angles) - floor_db) / (peak_gain - floor_db)
+        region_colors = np.array([mcolors.to_rgba(c) for c in ("#D95319", "#EDB120", "#9AA5B1")])
+        middle = (pattern_angles[:-1] + pattern_angles[1:]) / 2
+        region_index = np.where(middle < main_edge, 0, np.where(middle < 48.0, 1, 2))
+
+        def _pattern(k: int):
+            axis = track[:, k]
+            helper = np.array([0.0, 0.0, 1.0]) if abs(axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            u = np.cross(axis, helper)
+            u /= np.linalg.norm(u)
+            v = np.cross(axis, u)
+            phi = np.radians(pattern_angles)[:, None]
+            around = np.linspace(0.0, 2 * np.pi, 37)[None, :]
+            direction = (np.cos(phi)[None] * axis[:, None, None] + np.sin(phi)[None] * (
+                np.cos(around)[None] * u[:, None, None] + np.sin(around)[None] * v[:, None, None]))
+            return direction * pattern_length[None, :, None]
+
+        # G(φ) of the S.465 pattern, with the angle of the interferer.
+        inset = fig.add_axes([0.70, 0.42, 0.27, 0.32])
+        curve_angles = np.concatenate([np.linspace(0.0, 10.0, 201), np.linspace(10.0, 180.0, 341)])
+        inset.plot(curve_angles, _gain(curve_angles), color=PALETTE["text"], linewidth=1.0)
+        for (low, high), color in zip(((0.0, main_edge), (main_edge, 48.0), (48.0, 180.0)), region_colors):
+            inset.axvspan(low, high, color=color, alpha=0.25, linewidth=0)
+        inset.set_xscale("symlog", linthresh=10.0)
+        inset.set_xlim(0.0, 180.0)
+        inset.set_xticks([0, 2, 5, 10, 20, 48, 100, 180])
+        inset.set_xticklabels(["0", "2", "5", "10", "20", "48", "100", "180"])
+        inset.set_ylim(-15.0, peak_gain + 3.0)
+        inset.set_xlabel("Off-axis angle φ [°]", fontsize=7)
+        inset.set_ylabel("G [dBi]", fontsize=7)
+        inset.set_title(f"Ground antenna, ITU-R S.465\nD {diameter:g} m, {freq:g} GHz, Gmax {peak_gain:.1f} dBi", fontsize=8)
+        inset.tick_params(labelsize=6)
+        inset.grid(True, linewidth=0.4)
+        interferer_mark = inset.axvline(np.nan, color=red, linewidth=1.2) if separation is not None else None
+
         def _update(_value=None):
             k = int(round(slider.val))
             hit = separation is not None and separation[k] <= half_width
             color = red if hit else MATLAB_COLORS["orange"]
-            if state["cone"] is not None:
-                state["cone"].remove()
+            for key in ("cone", "pattern"):
+                if state.get(key) is not None:
+                    state[key].remove()
+                    state[key] = None
+            if state["s465"]:
+                solid = _pattern(k)
+                state["pattern"] = ax.plot_surface(*solid, facecolors=region_colors[region_index][:, None, :]
+                                                   .repeat(solid.shape[2] - 1, axis=1), alpha=0.28, linewidth=0,
+                                                   shade=False, rstride=1, cstride=1)
             x, y, z = _cone(k)
             state["cone"] = ax.plot_surface(x, y, z, color=color, alpha=0.35, linewidth=0, shade=False)
             satellite.set_data_3d([track[0, k]], [track[1, k]], [track[2, k]])
             when = first + pd.Timedelta(seconds=float(position[k]) * step_s)
             text = f"{when:%Y-%m-%d %H:%M:%S} UTC · beam Az {az[k]:.1f}°, El {el[k]:.1f}°"
             if separation is not None:
-                text += f" · {separation[k]:.1f}° from the interferer" + ("  ✗ IN THE BEAM ZONE" if hit else "")
+                gain = float(_gain(separation[k]))
+                text += (f" · {separation[k]:.1f}° from the interferer" + ("  ✗ IN THE BEAM ZONE" if hit else "")
+                         + f"\nS.465 gain towards it: {gain:.1f} dBi ({_region(separation[k])}, "
+                           f"{gain - peak_gain:.1f} dB from the peak)")
+                interferer_mark.set_xdata([separation[k], separation[k]])
             title.set_text(text)
             title.set_color(red if hit else PALETTE["text"])
             fig.canvas.draw_idle()
 
-        slider_ax = fig.add_axes([0.2, 0.04, 0.6, 0.03])
+        slider_ax = fig.add_axes([0.08, 0.04, 0.52, 0.03])
         slider = Slider(slider_ax, "s", 0, len(az) - 1, valinit=0, valstep=1)
         slider.valtext.set_visible(False)
         slider.on_changed(_update)
-        check_ax = fig.add_axes([0.83, 0.025, 0.15, 0.06])
+        check_ax = fig.add_axes([0.70, 0.18, 0.2, 0.1])
         check_ax.set_axis_off()
-        checks = CheckButtons(check_ax, ["Beam ×5"], [False])
+        checks = CheckButtons(check_ax, ["Beam ×5", "S.465 pattern"], [False, True])
+        for label in checks.labels:
+            label.set_fontsize(9)
 
-        def _toggle(_label):
-            state["wide"] = not state["wide"]
+        def _toggle(label):
+            if label == "S.465 pattern":
+                state["s465"] = not state["s465"]
+            else:
+                state["wide"] = not state["wide"]
             _update()
 
         checks.on_clicked(_toggle)
