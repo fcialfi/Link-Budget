@@ -36,8 +36,8 @@ td a { color: #0b6bcb; font-weight: bold; text-decoration: none; cursor: pointer
 .scroll { max-height: 560px; overflow: auto; border: 1px solid #d5dbe2; }
 img.plot { width: 100%; background: #fff; border: 1px solid #d5dbe2; }
 footer { color: #8a96a3; font-size: 11px; text-align: center; margin-top: 30px; }
-#viewer { display: none; position: fixed; inset: 0; background: rgba(20, 28, 38, .55); z-index: 10; }
-#viewer .box { background: #fff; margin: 3vh auto; width: min(1120px, 96vw); border-radius: 6px;
+#viewer { display: none; position: fixed; inset: 0; background: rgba(20, 28, 38, .55); z-index: 10; overflow: auto; }
+#viewer .box { background: #fff; margin: 2vh auto; width: min(1120px, 96vw); border-radius: 6px; box-sizing: border-box;
                padding: 12px 16px 16px; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
 #viewer .top { display: flex; justify-content: space-between; align-items: baseline; }
 #viewer .title { font-weight: bold; color: #12355b; }
@@ -45,8 +45,12 @@ footer { color: #8a96a3; font-size: 11px; text-align: center; margin-top: 30px; 
                  cursor: pointer; }
 #v-info { font-size: 13px; margin: 6px 0; min-height: 36px; }
 #v-info.hit { color: #a2142f; }
-.panes { display: flex; gap: 12px; align-items: flex-start; }
-canvas { background: #fff; }
+.panes { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.panes canvas { background: #fff; height: auto; max-width: 100%; }
+#v-sky { flex: 3 1 360px; width: 0; }
+#v-gain { flex: 2 1 280px; width: 0; }
+#viewer .tools { white-space: nowrap; margin-left: 10px; }
+#viewer .tools button { margin-left: 6px; }
 #v-sky { cursor: grab; border: 1px solid #e3e7ec; }
 #v-gain { border: 1px solid #e3e7ec; }
 #v-slider { width: 100%; margin-top: 8px; }
@@ -66,8 +70,9 @@ function proj(p, w, h) {
   const c = Math.cos(yaw), s = Math.sin(yaw);
   const x = p[0] * c - p[1] * s, y = p[0] * s + p[1] * c;
   const z2 = y * Math.sin(pitch) + p[2] * Math.cos(pitch);
-  const r = Math.min(w, h * 1.25) * 0.42;
-  return [w / 2 + r * x, h * 0.66 - r * z2];
+  // The dome spans z2 from -sin(pitch) to 1: keep it in the middle of the canvas at any tilt.
+  const sp = Math.sin(pitch), r = Math.min(w * 0.40, h * 0.80 / (1 + sp));
+  return [w / 2 + r * x, h / 2 - r * (z2 - (1 - sp) / 2)];
 }
 function line(ctx, pts, w, h, color, width, dash) {
   ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = width || 1; ctx.setLineDash(dash || []);
@@ -167,8 +172,10 @@ function show3d(i) {
   document.getElementById("v-title").textContent = p.label;
   s.max = p.az.length - 1;
   s.value = p.sep ? p.sep.indexOf(Math.min(...p.sep)) : 0;  // the closest approach
-  document.getElementById("viewer").style.display = "block"; update();
+  const viewer = document.getElementById("viewer");
+  viewer.style.display = "block"; viewer.scrollTop = 0; update();
 }
+function resetView() { yaw = -0.6; pitch = 0.42; drawSky(); }
 function close3d() { document.getElementById("viewer").style.display = "none"; }
 document.addEventListener("DOMContentLoaded", () => {
   const sky = document.getElementById("v-sky");
@@ -182,19 +189,23 @@ document.addEventListener("DOMContentLoaded", () => {
     drawSky();
   });
   document.getElementById("v-slider").addEventListener("input", update);
-  document.getElementById("viewer").addEventListener("click", e => { if (e.target.id === "viewer") close3d(); });
+  const viewer = document.getElementById("viewer");
+  let downOnBackdrop = false;
+  viewer.addEventListener("mousedown", e => { downOnBackdrop = e.target === viewer; });
+  viewer.addEventListener("click", e => { if (e.target === viewer && downOnBackdrop && !drag) close3d(); });
+  sky.addEventListener("dblclick", resetView);
   document.addEventListener("keydown", e => { if (e.key === "Escape") close3d(); });
 });
 """
 
 _VIEWER = """
 <div id="viewer"><div class="box">
-  <div class="top"><span class="title" id="v-title"></span><button onclick="close3d()">Close ✕</button></div>
+  <div class="top"><span class="title" id="v-title"></span><span class="tools"><button onclick="resetView()">Reset view</button><button onclick="close3d()">Close ✕</button></span></div>
   <div id="v-info"></div>
   <div class="panes"><canvas id="v-sky" width="660" height="470"></canvas>
   <canvas id="v-gain" width="420" height="330"></canvas></div>
   <input type="range" id="v-slider" min="0" max="1" value="0">
-  <div class="hint">Drag the 3D view to turn it; the slider moves along the pass (it opens at the closest approach
+  <div class="hint">Drag the 3D view to turn it (double-click or Reset view to centre it again); the slider moves along the pass (it opens at the closest approach
   to the interferer). Esc closes.</div>
 </div></div>
 """
