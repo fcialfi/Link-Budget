@@ -28,6 +28,13 @@ class StatisticsReportContext:
     logo_path: Optional[str] = None
     project: str = ""
     app_version: str = ""
+    # Interference at the interferer's station: a note (what is listed) and the rows of its table.
+    interference_note: str = ""
+    interference_rows: List[List[str]] = field(default_factory=list)
+
+
+INTERFERENCE_HEAD = ["Satellite", "Start (UTC)", "End", "Max El [°]", "Min sep. [°]", "Max degr. [dB]",
+                     "Usable w/o [min]", "Usable with [min]", "Lost [min]", "Min margin w/o / with [dB]"]
 
 
 def _num(value, digits: int = 1) -> str:
@@ -76,6 +83,10 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
 
     def heading(text: str) -> list:
         return [CondPageBreak(35 * mm), Paragraph(_rich(text), styles["h1"])]
+
+    def section(text: str, *flowables) -> list:
+        """Title and table(s) on one page when they fit; split (column titles repeated) only when longer."""
+        return [CondPageBreak(35 * mm), KeepTogether([Paragraph(_rich(text), styles["h1"]), *flowables])]
 
     def table(head: List[str], rows: List[List[str]], widths: List[float], left_cols: int = 1) -> Table:
         data = [[Paragraph(_rich(h), styles["head"] if k < left_cols else styles["head_right"])
@@ -130,8 +141,8 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
 
     # ---- Settings ----------------------------------------------------------
     if context.settings:
-        story += heading("Inputs")
-        story.append(table(["Input", "Value"], [[k, v] for k, v in context.settings], [0.4, 0.6], left_cols=2))
+        story += section("Inputs", table(["Input", "Value"], [[k, v] for k, v in context.settings], [0.4, 0.6],
+                                         left_cols=2))
 
     # ---- Plots -------------------------------------------------------------
     if context.figure_png:
@@ -144,9 +155,14 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
         ]))
 
     # ---- Tables ------------------------------------------------------------
+    if context.interference_note or context.interference_rows:
+        flowables = [Paragraph(_rich(context.interference_note), styles["small"]), Spacer(1, 1.5 * mm)]
+        if context.interference_rows:
+            flowables.append(table(INTERFERENCE_HEAD, context.interference_rows,
+                                   [0.09, 0.19, 0.09, 0.07, 0.07, 0.08, 0.09, 0.09, 0.07, 0.16], left_cols=3))
+        story += section("Interference", *flowables)
     if getattr(result, "stations", None):
-        story += heading("Per Station")
-        story.append(table(
+        story += section("Per Station", table(
             ["Station", "Antennas", "Served [min/day]", "Volume [MB/day]", "Busy [%]", "Contention [min/day]"],
             [[s["station"], str(s.get("antennas", 1)), _num(s["served_min_per_day"]),
               _num(s["downloaded_mb_per_day"], 0), _num(s["busy_pct"]), _num(s["contention_min_per_day"])]
@@ -154,7 +170,6 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
             [0.22, 0.12, 0.17, 0.17, 0.12, 0.2],
         ))
     if getattr(result, "satellites", None):
-        story += heading("Per Satellite")
         rows = []
         for s in result.satellites:
             rows.append([
@@ -163,13 +178,12 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
                 f"{_num(s.get('mean_latency_min'))} / {_num(s.get('max_latency_min'))}",
                 _num(s.get("latency_within_pct")),
             ])
-        story.append(table(
+        story += section("Per Satellite", table(
             ["Satellite", "Served [min/day]", "Conflicts [min/day]", "Volume [MB/day]", "Max on board [MB]",
              "Latency mean/max [min]", "Within req. [%]"],
             rows, [0.22, 0.12, 0.13, 0.12, 0.13, 0.16, 0.12],
         ))
-    story += heading("Per Day")
-    story.append(table(
+    story += section("Per Day", table(
         ["Date", "Contacts", "Contact [min]", "Usable [min]", "Capacity [MB]", "Downloaded [MB]",
          "Max gap [min]", "On board [MB]"],
         [[str(d.date), str(d.contacts), _num(d.contact_min), _num(d.usable_min), _num(d.capacity_mb, 0),

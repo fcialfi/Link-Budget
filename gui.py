@@ -3551,6 +3551,21 @@ class LinkBudgetApp:
                 return k
         return None
 
+    def _interference_report(self, inputs, max_rows: int = 400) -> dict:
+        """The Interference section of the PDF report: the passes listed in the window, in their order."""
+        if not inputs.get("interference"):
+            note = inputs.get("interference_note") or ""
+            return {"interference_note": note, "interference_rows": []}
+        table = self.stats_interf_table
+        rows = [list(map(str, table.item(iid)["values"])) for iid in table.get_children()]
+        for row in rows:  # "EPS-Sterna 15:30 #2" -> "15:30 #2": the mission is in the title
+            match = re.search(r"\d{1,2}:\d{2} #\d+$", row[0])
+            row[0] = match.group(0) if match else row[0]
+        note = getattr(self, "_interference_pdf_note", "")
+        if len(rows) > max_rows:
+            note += f" First {max_rows} of {len(rows)}; all the passes are in the CSV export."
+        return {"interference_note": note, "interference_rows": rows[:max_rows]}
+
     def _fill_interference_table(self, inputs) -> None:
         """Passes over the interferer's station, the most degraded first."""
         table = self.stats_interf_table
@@ -3573,6 +3588,14 @@ class LinkBudgetApp:
         below = [p for p in long_enough if p.min_margin_with_db < required]
         shown = below if self.stats_interf_below_var.get() else long_enough
         hidden = len(log) - len(long_enough)
+        # The same list in the PDF report.
+        self._interference_pdf_note = (
+            f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required margin "
+            f"({required:g} dB) with the interferer"
+            + (f" ({hidden} passes shorter than {min_s / 60:g} min left out)" if hidden else "")
+            + ("; those are listed" if self.stats_interf_below_var.get() else "; all are listed")
+            + ", the most degraded first. Usable: margin ≥ the required margin; 'w/o' adds back the C/N0 loss "
+              "of the interference. Min sep.: closest angle between the antenna axis and the interferer.")
         self.stats_interf_hint_var.set(
             f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required "
             f"margin ({required:g} dB) with the interferer"
@@ -4061,6 +4084,7 @@ class LinkBudgetApp:
                     logo_path=_asset_path(LOGO_FILE),
                     project=self.project_var.get().strip(),
                     app_version=APP_VERSION,
+                    **self._interference_report(inputs),
                 ),
             )
         except Exception as exc:
