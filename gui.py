@@ -2891,6 +2891,13 @@ class LinkBudgetApp:
         ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"],
                   wraplength=1250, justify="left").pack(
             anchor="w", pady=(0, 4))
+        self.stats_interf_below_var = tk.BooleanVar(value=True)
+        below = ttk.Checkbutton(
+            interf_frame, text="Only the passes that go below the required margin with the interferer",
+            variable=self.stats_interf_below_var,
+            command=lambda: self._fill_interference_table(getattr(self, "stats_inputs", None) or {}))
+        below.pack(anchor="w", pady=(0, 4))
+        _add_tooltip(below, "Unticked: every pass over the interferer's station. The CSV export has them all.")
         self.stats_interf_table = _table(
             interf_frame,
             ("Satellite", "Start (UTC)", "End", "Max El [deg]", "Min Sep. [deg]", "Max Degr. [dB]",
@@ -3426,11 +3433,17 @@ class LinkBudgetApp:
                 or "No interferer: in Orbit & Passes → Interferer tick Active and enter its "
                    "station, Az, El and I0, then Compute Statistics.")
             return
+        required = (inputs.get("budget") or {}).get("required_margin", 0.0)
+        below = [p for p in log if p.min_margin_with_db < required]
+        shown = below if self.stats_interf_below_var.get() else log
         self.stats_interf_hint_var.set(
-            f"{len(log)} passes over {inputs['interference'][0]}, the most degraded first (click a heading to sort, "
-            "double-click a pass for its 3D Beam View). "
+            f"{len(below)} of {len(log)} passes over {inputs['interference'][0]} go below the required margin "
+            f"({required:g} dB) with the interferer"
+            + (", " + ("shown here" if self.stats_interf_below_var.get() else "all passes shown")
+               if log else "")
+            + ": the most degraded first (click a heading to sort, double-click a pass for its 3D Beam View). "
             "Usable: margin ≥ the required margin; 'without' adds back the C/N0 loss of the interference.")
-        ordered = sorted(log, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
+        ordered = sorted(shown, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
         self._interference_records = {}
         for i, p in enumerate(ordered):
             tags = ["evenrow" if i % 2 == 0 else "oddrow"]
