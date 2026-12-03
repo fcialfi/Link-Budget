@@ -926,8 +926,8 @@ GROUND_PATTERN_CHOICES = (
     ("Circular aperture (theoretical)", "aperture"),
 )
 INTERFERER_POLARISATIONS = (
-    ("Linear (into circular: 3 dB)", 3.0),
-    ("Same circular sense (0 dB)", 0.0),
+    ("None: unknown source or same sense (0 dB)", 0.0),
+    ("Linear into circular (3 dB)", 3.0),
     ("Opposite circular sense (type the XPD)", None),
     ("Other (type the loss)", None),
 )
@@ -4213,7 +4213,9 @@ class LinkBudgetApp:
         main_only = ttk.Checkbutton(polarisation, text="only in the main lobe", variable=self.interference_pol_main_var,
                                     command=self._interference_changed)
         main_only.pack(side=tk.LEFT)
-        _add_tooltip(pol_combo, "Polarisation of the interferer against the station's (e.g. RHCP downlink). A "
+        _add_tooltip(pol_combo, "Polarisation of the interferer against the station's (e.g. RHCP downlink). Default "
+                                "0 dB: worst case when the source is unknown, and the right value for a level read "
+                                "with a linear probe from a dual-polarised or depolarised source. A single-polarised "
                                 "linear emitter into a circular antenna loses 3 dB (about 2 to 3 dB with an axial "
                                 "ratio of 1–2 dB, depending on the orientation); the same circular sense 0 dB; the "
                                 "opposite sense the cross-polar discrimination of the antenna. 'Other': type the loss.")
