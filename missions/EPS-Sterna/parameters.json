@@ -63,6 +63,7 @@
     "Svalbard",
     "Punta Arenas"
   ],
+  "statistics_days": 9,
   "fixed_elevation_downlink": {
     "elevation_deg": 3.0,
     "sat_altitude_km": 628.0,

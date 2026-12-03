@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import threading
-from typing import Callable
+from typing import Callable, Optional
 
 from version import APP_AUTHOR, APP_VERSION
 
@@ -1597,6 +1597,10 @@ class LinkBudgetApp:
             self.stats_product_var.set("" if product is None else f"{product:g}")
             reference = payload.get("product_latency_reference")
             self.stats_product_ref_var.set(self._PRODUCT_REFERENCES.get(reference, self._PRODUCT_REFERENCES["data"]))
+        self._apply_interferer_parameters(payload.get("interferer"))
+        if hasattr(self, "stats_days_var"):
+            days = payload.get("statistics_days")
+            self.stats_days_var.set(str(int(days)) if isinstance(days, (int, float)) and days >= 1 else "7")
         network = payload.get("statistics_stations")
         if hasattr(self, "stats_station_list"):
             # The mission's station network (e.g. Svalbard + Punta Arenas for the global data); none when not given.
@@ -2783,6 +2787,9 @@ class LinkBudgetApp:
         ttk.Label(parent, textvariable=self.stats_status_var, foreground=PALETTE["text_muted"]).pack(
             anchor="w", pady=(4, 0)
         )
+        self.stats_stale_var = tk.StringVar(value="")
+        ttk.Label(parent, textvariable=self.stats_stale_var, foreground=PALETTE["danger"], font=bold_font).pack(
+            anchor="w")
 
         summary_frame = ttk.LabelFrame(parent, text="Summary", padding=10)
         summary_frame.pack(fill=tk.X, pady=(10, 0))
@@ -2870,11 +2877,11 @@ class LinkBudgetApp:
             (135, 65, 150, 95, 100, 95, 105, 120, 115),
         )
         # Right under the summary, not at the bottom of the tab where it is easily missed.
-        interf_frame = ttk.LabelFrame(parent, text="Interference (Orbit & Passes → Interferer Check)", padding=6)
+        interf_frame = ttk.LabelFrame(parent, text="Interference (Orbit & Passes → Interferer)", padding=6)
         interf_frame.pack(fill=tk.X, pady=(10, 0), after=summary_frame)
         self.stats_interf_hint_var = tk.StringVar(
-            value="No interferer: tick 'Show interferer' and 'Add to DL budget' in Orbit & Passes → Interferer "
-                  "Check, then Compute Statistics.")
+            value="No interferer: in Orbit & Passes → Interferer tick Active and enter its "
+                  "station, Az, El and I0, then Compute Statistics.")
         ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"],
                   wraplength=1250, justify="left").pack(
             anchor="w", pady=(0, 4))
@@ -2942,6 +2949,31 @@ class LinkBudgetApp:
             if name in selected:
                 self.stats_station_list.selection_set(k)
 
+    def _statistics_signature(self):
+        """What the statistics depend on, to tell when the results shown are out of date."""
+        try:
+            interferer = (self._interferer_parameters() if self.interferer_var.get() else None,)
+        except Exception:
+            interferer = ("invalid",)
+        stations = tuple(self.stats_station_list.get(i) for i in self.stats_station_list.curselection())
+        return (self.stats_start_var.get().strip(), self.stats_days_var.get().strip(), stations,
+                self.current_sat.name if self.current_sat else None, bool(self.stats_constellation_var.get()),
+                self.tle1_entry.get().strip(), interferer)
+
+    def _check_statistics_current(self) -> None:
+        """Warn in the Statistics tab when its inputs changed after the results shown were computed."""
+        computed = getattr(self, "_stats_signature", None)
+        if computed is None or not hasattr(self, "stats_stale_var"):
+            return
+        try:
+            current = self._statistics_signature()
+        except Exception:
+            return
+        self.stats_stale_var.set(
+            "" if current == computed else
+            "⚠ Inputs changed since these results (interferer, stations, days or satellite): press Compute "
+            "Statistics.")
+
     def _statistics_inputs(self) -> dict:
         """Everything the statistics need, read from the window (main thread only).
 
@@ -2998,26 +3030,26 @@ class LinkBudgetApp:
             "budget": None,
         }
         if not self.link_budget_enabled:
-            if self.interferer_var.get() and self.interference_var.get():
+            if self.interferer_var.get():
                 inputs["interference_note"] = ("The interferer is not applied: the statistics have no link budget "
                                                "for this satellite (contact analysis only).")
             return inputs
 
         link = self._link_inputs()
-        # The interferer of Interferer Check is seen from the station of the Orbit & Passes tab.
-        interference = self._interference()
+        # The interferer of the Interferer panel, at its own station.
+        interferer_station = self._interferer_station()
+        interference = self._interference(interferer_station)
         inputs["interference"] = None
         inputs["sat_label"] = self.current_sat.name if self.current_sat else "SAT"
         if interference is not None:
-            if self.gs_var.get() in names:
-                inputs["interference"] = (self.gs_var.get(), interference)
+            if interferer_station in names:
+                inputs["interference"] = (interferer_station, interference)
             else:
                 inputs["interference_note"] = (
-                    f"The interferer (seen from {self.gs_var.get()}, the station of Orbit & Passes) is not applied: "
-                    "that station is not selected here.")
+                    f"The interferer (at {interferer_station}) is not applied: that station is not selected here.")
         elif self.interferer_var.get():
-            inputs["interference_note"] = ("The interferer is shown but not applied: tick 'Add to DL budget' in "
-                                           "Orbit & Passes → Interferer Check, then Compute Statistics.")
+            inputs["interference_note"] = ("The interferer is shown only, not applied: enter its I0 in Orbit & "
+                                           "Passes → Interferer, then Compute Statistics.")
         provider = self._static_lb_loss_providers.get(calculations.FIXED_LINK_BUDGET_SECTIONS["downlink"])
         static_values = provider() if provider else {}
         required_ebno = _number(self.stats_ebno_var, "Required Eb/No [dB]")
@@ -3124,6 +3156,16 @@ class LinkBudgetApp:
     def compute_statistics(self) -> None:
         """Run the statistics in a worker thread, with a progress bar."""
 
+        station = self._interferer_station()
+        names = [self.stats_station_list.get(i) for i in self.stats_station_list.curselection()]
+        if (self.interferer_var.get() and self.link_budget_enabled and names and station not in names
+                and self.interference_entries["i0"].get().strip()):
+            if messagebox.askyesno("Statistics", f"The interferer is at {station}, which is not among the stations "
+                                                 f"selected here.\n\nAdd {station} to the stations?"):
+                for k, name in enumerate(self.stats_station_list.get(0, tk.END)):
+                    if name == station:
+                        self.stats_station_list.selection_set(k)
+        signature = self._statistics_signature()
         try:
             inputs = self._statistics_inputs()
         except Exception as exc:
@@ -3194,6 +3236,8 @@ class LinkBudgetApp:
                 messagebox.showerror("Statistics", f"Statistics not computed: {state['error']}")
                 return
             self.stats_inputs = inputs
+            self._stats_signature = signature
+            self.stats_stale_var.set("")
             self._show_statistics(state["result"], inputs)
 
         _run_in_background(self.root, _work, _done, on_tick=_tick)
@@ -3345,9 +3389,11 @@ class LinkBudgetApp:
         if record.azimuth_deg is None:
             return
         if self.gs_var.get() != record.station:
-            messagebox.showinfo("3D Beam View", f"Select {record.station} in Orbit & Passes (the station of the "
-                                                "interferer) to see this pass in 3D.")
-            return
+            if not messagebox.askyesno("3D Beam View", f"Orbit & Passes analyses {self.gs_var.get()}. Analyse "
+                                                       f"{record.station}, the station of the interferer, instead?"):
+                return
+            self.gs_var.set(record.station)
+            self.run_analysis()
         step_s = float(inputs.get("step_s") or link_core.STEP_S)
         times = [record.start + timedelta(seconds=k * step_s) for k in range(len(record.azimuth_deg))]
         seen = pd.DataFrame({"Time (UTC)": times, "Azimuth (°)": record.azimuth_deg,
@@ -3362,8 +3408,8 @@ class LinkBudgetApp:
         if not inputs.get("interference"):
             self.stats_interf_hint_var.set(
                 inputs.get("interference_note")
-                or "No interferer: tick 'Show interferer' and 'Add to DL budget' in Orbit & Passes → Interferer "
-                   "Check, then Compute Statistics.")
+                or "No interferer: in Orbit & Passes → Interferer tick Active and enter its "
+                   "station, Az, El and I0, then Compute Statistics.")
             return
         self.stats_interf_hint_var.set(
             f"{len(log)} passes over {inputs['interference'][0]}, the most degraded first (click a heading to sort, "
@@ -3762,6 +3808,10 @@ class LinkBudgetApp:
         if network:
             values["statistics_stations"] = network
         try:
+            values["statistics_days"] = int(self.stats_days_var.get().strip())
+        except ValueError:
+            pass
+        try:
             latency = {
                 "minutes": float(self.stats_latency_var.get()) if self.stats_latency_var.get().strip() else None,
                 "percent": float(self.stats_latency_pct_var.get())
@@ -3794,7 +3844,7 @@ class LinkBudgetApp:
                 with open(path, encoding="utf-8") as f:
                     payload = json.load(f)
             for key in ("downlink_data_kbps", "latency_requirement", "antenna_setup_min", "min_pass_min",
-                        "memory_gb", "statistics_stations", "product_length_min"):
+                        "memory_gb", "statistics_stations", "product_length_min", "statistics_days"):
                 payload.pop(key, None)  # cleared fields are removed from the file
             payload.update(self._statistics_parameters())
             self._write_parameters(path, payload)
@@ -4261,66 +4311,82 @@ class LinkBudgetApp:
                                   "the satellite (time slider) and, when enabled, the interferer and its zone.")
 
     def _build_interferer(self, master) -> None:
-        """Interferer check under the contact table: a fixed direction of the sky (e.g. a terrestrial emitter)."""
+        """Interferer panel under the contact table: one switch, its station, where it is, how strong it is."""
 
-        frame = ttk.LabelFrame(master, text="Interferer Check", padding=8)
+        frame = ttk.LabelFrame(master, text="Interferer", padding=8)
         frame.grid(row=1, column=0, sticky="new", pady=(10, 0))
+        self.interferer_frame = frame
         inputs = ttk.Frame(frame)
         inputs.pack(fill=tk.X)
         self.interferer_var = tk.BooleanVar(value=False)
-        check = ttk.Checkbutton(inputs, text="Show interferer", variable=self.interferer_var,
-                                command=self._show_interferer_changed)
+        check = ttk.Checkbutton(inputs, text="Active", variable=self.interferer_var,
+                                command=self._interferer_changed)
         check.pack(side=tk.LEFT, padx=(0, 14))
-        _add_tooltip(check, "Show a fixed interferer (azimuth and elevation seen from the station) and check whether "
-                            "the ground antenna, tracking the satellite, points towards it.")
+        _add_tooltip(check, "The one switch of the interferer: shown in the sky plot and the 3D Beam View, and, with "
+                            "I0, added to the downlink budget (Downlink tab) and to the statistics of its station. "
+                            "Also in the Downlink tab and shown in the header.")
+        ttk.Label(inputs, text="Station").pack(side=tk.LEFT, padx=(0, 4))
+        self.interferer_station_var = tk.StringVar(value="")
+        self.interferer_station_combo = ttk.Combobox(inputs, textvariable=self.interferer_station_var,
+                                                     state="readonly", width=16,
+                                                     values=list(calculations.GROUND_STATIONS))
+        self.interferer_station_combo.pack(side=tk.LEFT, padx=(0, 14))
+        self.interferer_station_combo.bind("<<ComboboxSelected>>", lambda _e: self._interferer_station_changed())
+        _add_tooltip(self.interferer_station_combo,
+                     "Ground station that sees the interferer. The pass analysis includes it when this station is "
+                     "the one analysed; the statistics at this station.")
         self.interferer_entries = {}
         for key, label, placeholder, tip in (
             ("az", "Az [°]", "e.g. 180", "Azimuth of the interferer from the station, degrees from North clockwise."),
             ("el", "El [°]", "e.g. 10", "Elevation of the interferer from the station, 0–90°."),
             ("radius", "Within [°]", "HPBW/2",
-             "Angular distance from the interferer within which the antenna counts as pointing at it. Empty: "
-             "half the 3 dB beamwidth of the ground antenna (70 λ/D, downlink frequency and station diameter)."),
+             "Angular distance from the interferer within which the antenna counts as pointing at it (sky plot). "
+             "Empty: half the 3 dB beamwidth of the ground antenna (70 λ/D)."),
         ):
             ttk.Label(inputs, text=label).pack(side=tk.LEFT, padx=(0, 4))
             entry = _PlaceholderEntry(inputs, placeholder, width=8)
             entry.pack(side=tk.LEFT, padx=(0, 14))
-            for event in ("<Return>", "<FocusOut>"):
-                entry.bind(event, lambda _e: self._draw_skyplot(), add="+")
+            entry.bind("<Return>", lambda _e: self._interferer_changed(), add="+")
+            entry.bind("<FocusOut>", lambda _e: self._draw_skyplot(), add="+")
             _add_tooltip(entry, tip)
             self.interferer_entries[key] = entry
+        save = ttk.Button(inputs, text="Save to Mission", command=self.save_interferer_to_mission)
+        save.pack(side=tk.RIGHT)
+        _add_tooltip(save, "Keep this interferer in the parameters file of the mission (section 'interferer'), "
+                           "loaded with the mission.")
         level = ttk.Frame(frame)
         level.pack(fill=tk.X, pady=(6, 0))
-        self.interference_var = tk.BooleanVar(value=False)
-        add = ttk.Checkbutton(level, text="Add to DL budget", variable=self.interference_var,
-                              command=self._interference_changed)
-        add.pack(side=tk.LEFT, padx=(0, 14))
-        _add_tooltip(add, "Add the interferer to the downlink noise of the pass analysis (Downlink tab): its level at "
-                          "the antenna, times the ground antenna gain towards it (ITU-R S.465), less the rejection, "
-                          "adds to N0 sample by sample; Eb/N0 and the margin become Eb/(N0+I0).")
         self.interference_entries = {}
         for key, label, placeholder, width, tip in (
-            ("i0", "I0 at the antenna [dBm/Hz]", "-147.9", 8,
-             "Expected interference density at the antenna (isotropic, 0 dBi); the ground antenna gain towards "
-             "the interferer (ITU-R S.465) is added sample by sample."),
+            ("i0", "I0 at the antenna [dBm/Hz]", "none", 8,
+             "Expected interference density at the antenna (isotropic, 0 dBi), e.g. as measured. The ground "
+             "antenna gain towards the interferer is added sample by sample. Empty: the interferer is only shown, "
+             "not added to the budget."),
             ("rejection", "Rejection [dB]", "0", 6,
              "Attenuation of the interference before the receiver, e.g. a filter against an out-of-band emitter "
              "(22 dB for an LTE filter)."),
             ("n0", "N0 [dBm/Hz]", "k·Tsys", 7,
-             "Noise density at the same point of the chain as the interference (e.g. from the station's link "
-             "budget). Empty: k·Tsys with Tsys = Gmax - G/T of the station at each elevation, at the antenna output "
-             "like I0."),
+             "Noise density at the same point of the chain as the interference. Empty: k·Tsys with Tsys = Gmax - "
+             "G/T of the station at each elevation, at the antenna output like I0."),
         ):
             ttk.Label(level, text=label).pack(side=tk.LEFT, padx=(0, 4))
             entry = _PlaceholderEntry(level, placeholder, width=width)
             entry.pack(side=tk.LEFT, padx=(0, 12))
-            entry.bind("<Return>", lambda _e: self._interference_changed(), add="+")
+            entry.bind("<Return>", lambda _e: self._interferer_changed(), add="+")
             _add_tooltip(entry, tip)
             self.interference_entries[key] = entry
         pattern = ttk.Frame(frame)
         pattern.pack(fill=tk.X, pady=(4, 0))
-        ttk.Label(pattern, text="Ground antenna pattern").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(pattern, text="Ground antenna: Gmax [dBi]").pack(side=tk.LEFT, padx=(0, 4))
+        self.interferer_gmax_entry = _PlaceholderEntry(pattern, "", width=6)
+        self.interferer_gmax_entry.pack(side=tk.LEFT, padx=(0, 12))
+        self.interferer_gmax_entry.bind("<Return>", lambda _e: self._interferer_gmax_changed(), add="+")
+        _add_tooltip(self.interferer_gmax_entry,
+                     "Peak gain of the station's antenna. Empty: the value of the station catalogue (grey); "
+                     "also set in the 3D Beam View.")
+        ttk.Label(pattern, text="Pattern").pack(side=tk.LEFT, padx=(0, 4))
         self.ground_pattern_var = tk.StringVar(value=GROUND_PATTERN_CHOICES[0][0])
-        pattern_combo = ttk.Combobox(pattern, textvariable=self.ground_pattern_var, state="readonly", width=34,
+        pattern_combo = ttk.Combobox(pattern, textvariable=self.ground_pattern_var, state="readonly", width=30,
                                      values=[label for label, _model in GROUND_PATTERN_CHOICES])
         pattern_combo.pack(side=tk.LEFT, padx=(0, 10))
         pattern_combo.bind("<<ComboboxSelected>>", lambda _e: self._pattern_changed())
@@ -4333,10 +4399,10 @@ class LinkBudgetApp:
         self.pattern_entries = {}
         for key, label, default, tip in (
             ("taper", "Edge taper [dB]", "10",
-             "Illumination at the rim of the dish, below the centre (typically 10–12 dB): more taper, lower "
-             "side lobes and a wider main lobe."),
+             "Circular aperture: illumination at the rim of the dish, below the centre (typically 10–12 dB): more "
+             "taper, lower side lobes and a wider main lobe."),
             ("floor", "Floor [dBi]", "-10",
-             "Gain not taken below (the far side lobes and spillover of a real dish)."),
+             "Circular aperture: gain not taken below (the far side lobes and spillover of a real dish)."),
         ):
             ttk.Label(pattern, text=label).pack(side=tk.LEFT, padx=(0, 4))
             entry = ttk.Entry(pattern, width=6)
@@ -4347,7 +4413,7 @@ class LinkBudgetApp:
             self.pattern_entries[key] = entry
         polarisation = ttk.Frame(frame)
         polarisation.pack(fill=tk.X, pady=(4, 0))
-        ttk.Label(polarisation, text="Interferer polarisation").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(polarisation, text="Polarisation").pack(side=tk.LEFT, padx=(0, 6))
         self.interference_pol_var = tk.StringVar(value=INTERFERER_POLARISATIONS[0][0])
         pol_combo = ttk.Combobox(polarisation, textvariable=self.interference_pol_var, state="readonly", width=34,
                                  values=[name for name, _loss in INTERFERER_POLARISATIONS])
@@ -4356,19 +4422,19 @@ class LinkBudgetApp:
         self.interference_pol_loss = ttk.Entry(polarisation, width=6)
         self.interference_pol_loss.insert(0, f"{INTERFERER_POLARISATIONS[0][1]:g}")
         self.interference_pol_loss.pack(side=tk.LEFT, padx=(0, 12))
-        self.interference_pol_loss.bind("<Return>", lambda _e: self._interference_changed(), add="+")
+        self.interference_pol_loss.bind("<Return>", lambda _e: self._interferer_changed(), add="+")
 
         def _pol_chosen(_event=None):
             loss = dict(INTERFERER_POLARISATIONS)[self.interference_pol_var.get()]
             if loss is not None:
                 self.interference_pol_loss.delete(0, tk.END)
                 self.interference_pol_loss.insert(0, f"{loss:g}")
-            self._interference_changed()
+            self._interferer_changed()
 
         pol_combo.bind("<<ComboboxSelected>>", _pol_chosen)
         self.interference_pol_main_var = tk.BooleanVar(value=False)
         main_only = ttk.Checkbutton(polarisation, text="only in the main lobe", variable=self.interference_pol_main_var,
-                                    command=self._interference_changed)
+                                    command=self._interferer_changed)
         main_only.pack(side=tk.LEFT)
         _add_tooltip(pol_combo, "Polarisation of the interferer against the station's (e.g. RHCP downlink). Default "
                                 "0 dB: worst case when the source is unknown, and the right value for a level read "
@@ -4380,19 +4446,37 @@ class LinkBudgetApp:
                                 "side lobes the polarisation of a dish is not controlled, so the conservative choice is "
                                 "no polarisation loss there.")
         self.interference_level_var = tk.StringVar(value="")
-        ttk.Label(frame, textvariable=self.interference_level_var, foreground=PALETTE["text_muted"],
-                  wraplength=760, justify="left").pack(anchor="w")
-        self.interferer_result_var = tk.StringVar(
-            value="Tick 'Show interferer' and enter its azimuth and elevation seen from the station.")
+        self.interference_level_label = ttk.Label(frame, textvariable=self.interference_level_var,
+                                                  foreground=PALETTE["text_muted"], wraplength=760, justify="left")
+        self.interference_level_label.pack(anchor="w", pady=(6, 0))
+        self.interferer_result_var = tk.StringVar(value="")
         self.interferer_result_label = ttk.Label(frame, textvariable=self.interferer_result_var, justify="left",
                                                  wraplength=760)
-        self.interferer_result_label.pack(anchor="w", pady=(6, 0))
+        self.interferer_result_label.pack(anchor="w", pady=(4, 0))
+        self.gs_var.trace_add("write", lambda *_a: self._interferer_status())
+        self._interferer_status()
+
+    # --- Interferer state -------------------------------------------------
+
+    def _interferer_station(self) -> str:
+        """The station of the interferer (the analysed one until chosen)."""
+        return self.interferer_station_var.get() or self.gs_var.get()
+
+    def _interferer_here(self) -> bool:
+        """The interferer is active and seen from the station analysed in Orbit & Passes."""
+        return bool(self.interferer_var.get()) and self._interferer_station() == self.gs_var.get()
 
     def _interferer(self):
-        """(azimuth, elevation, radius) of the interferer in degrees, None when off; ValueError when invalid."""
+        """(azimuth, elevation, radius) of the interferer in degrees when active at the analysed station, else None.
 
-        if not self.interferer_var.get():
+        ValueError when its inputs are invalid.
+        """
+
+        if not self._interferer_here():
             return None
+        return self._interferer_position()
+
+    def _interferer_position(self):
         texts = {key: entry.get().strip() for key, entry in self.interferer_entries.items()}
         if not texts["az"] or not texts["el"]:
             raise ValueError("Interferer: enter its azimuth and elevation.")
@@ -4409,36 +4493,136 @@ class LinkBudgetApp:
             raise ValueError("Interferer: the distance must be between 0° and 90°.")
         return az, el, radius
 
-    def _interference(self):
-        """The interferer as a link_core.Interference for the downlink budget; None when not added."""
+    def _interference(self, station: Optional[str] = None):
+        """The interferer as a link_core.Interference for the downlink budget of ``station`` (default: the
+        analysed one); None when it is off, at another station or without I0. ValueError when invalid."""
 
-        if not (self.interferer_var.get() and self.interference_var.get()):
-            self.interference_level_var.set("")
+        station = station or self.gs_var.get()
+        if not self.interferer_var.get() or self._interferer_station() != station:
             return None
-        az, el, _radius = self._interferer()
+        az, el, _radius = self._interferer_position()
         texts = {key: entry.get().strip() for key, entry in self.interference_entries.items()}
         if not texts["i0"]:
-            raise ValueError("Interference: enter the expected level at the antenna, I0 in dBm/Hz.")
+            return None  # shown only
         try:
             i0 = float(texts["i0"])
             rejection = float(texts["rejection"] or 0.0)
             n0 = float(texts["n0"]) if texts["n0"] else None
             pol = float(self.interference_pol_loss.get().strip() or 0.0)
         except ValueError:
-            raise ValueError("Interference: I0, rejection, N0 and polarisation loss must be numbers.") from None
-        main_only = self.interference_pol_main_var.get()
+            raise ValueError("Interferer: I0, rejection, N0 and polarisation loss must be numbers.") from None
         model, taper, floor = self._ground_pattern()
-        _diameter, _freq, peak, _source = self._ground_antenna()
-        self.interference_level_var.set(
-            f"Added to the DL budget: I0 at the receiver = {i0:g} dBm/Hz + ground antenna gain towards the "
-            f"interferer ({'circular aperture' if model == 'aperture' else 'S.465'}, Gmax {peak:.1f} dBi) - {rejection:g} dB rejection"
-            + (f" - {pol:g} dB polarisation" + (" (main lobe only)" if main_only else "") if pol else "")
-            + ", against "
-            + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys, Tsys = Gmax - G/T."))
-        return link_core.Interference(az, el, i0, peak, rejection, n0, pol, main_only, model, taper, floor)
+        _diameter, _freq, peak, _source = self._ground_antenna(station)
+        return link_core.Interference(az, el, i0, peak, rejection, n0, pol, self.interference_pol_main_var.get(),
+                                      model, taper, floor)
+
+    def _interferer_status(self) -> None:
+        """The status line of the panel, the Downlink tab and the header badge."""
+
+        if not hasattr(self, "interferer_var"):
+            return
+        station = self._interferer_station()
+        texts = {key: entry.get().strip() for key, entry in self.interference_entries.items()}
+        error = ""
+        try:
+            if self.interferer_var.get():
+                self._interferer_position()
+                self._interference(station)
+        except ValueError as exc:
+            error = str(exc)
+        az = self.interferer_entries["az"].get().strip()
+        el = self.interferer_entries["el"].get().strip()
+        where = f"{station}, Az {az or '?'}° El {el or '?'}°"
+        if not self.interferer_var.get():
+            badge, panel, colour = "Interferer: off", "Off: tick Active to use it.", "muted"
+        elif error:
+            badge, panel, colour = f"⚠ Interferer: {error}", error, "error"
+        elif not texts["i0"]:
+            badge = f"⚡ Interferer: {where} · shown only (no I0)"
+            panel = "Active, shown only: enter I0 to add it to the downlink budget and the statistics."
+            colour = "on"
+        else:
+            model, _taper, _floor = self._ground_pattern()
+            _d, _f, peak, source = self._ground_antenna(station)
+            pol = self.interference_pol_loss.get().strip() or "0"
+            badge = f"⚡ Interferer: {where} · I0 {texts['i0']} dBm/Hz"
+            panel = (f"Active at {station}: I0 at the receiver = {texts['i0']} dBm/Hz + ground antenna gain towards it "
+                     f"({'circular aperture' if model == 'aperture' else 'S.465'}, Gmax {peak:.1f} dBi, {source}) "
+                     f"- {texts['rejection'] or '0'} dB rejection"
+                     + (f" - {pol} dB polarisation" + (" (main lobe only)" if self.interference_pol_main_var.get()
+                                                        else "") if pol not in ("0", "0.0") else "")
+                     + ", against " + (f"N0 {texts['n0']} dBm/Hz." if texts["n0"] else "N0 = k·Tsys.")
+                     + " In the Downlink budget"
+                     + (" (this station)." if station == self.gs_var.get()
+                        else f" when {station} is analysed (now {self.gs_var.get()}).")
+                     + " In the statistics when it is among their stations.")
+            colour = "on"
+        self.interference_level_var.set(panel)
+        self.interference_level_label.configure(
+            foreground=PALETTE["danger"] if colour == "error" else PALETTE["text"] if colour == "on"
+            else PALETTE["text_muted"])
+        try:
+            _d, _f, default_peak, _s = self._ground_antenna(station, override=False)
+            self.interferer_gmax_entry._placeholder = f"{default_peak:.1f}"
+            if not self.interferer_gmax_entry.get():
+                self.interferer_gmax_entry.set_text("")
+        except Exception:
+            pass
+        if getattr(self, "interferer_badge", None) is not None:
+            self.interferer_badge.configure(
+                text=badge, fg=PALETTE["warning_on_dark"] if colour != "muted" else "#9aa4b2")
+        if getattr(self, "downlink_interferer_note", None) is not None:
+            self.downlink_interferer_note.set(
+                "" if not self.interferer_var.get() else error or (
+                    f"at {station}, not this station" if station != self.gs_var.get()
+                    else "shown only: no I0" if not texts["i0"] else f"in the budget, I0 {texts['i0']} dBm/Hz"))
+        self._check_statistics_current()
+
+    def _interferer_changed(self) -> None:
+        """Anything of the interferer changed: redraw, re-run the pass analysis, refresh the status."""
+
+        if self.interferer_var.get() and not self.interferer_station_var.get():
+            self.interferer_station_var.set(self.gs_var.get())
+        error = None
+        try:
+            if self.interferer_var.get():
+                self._interferer_position()
+                self._interference(self._interferer_station())
+        except ValueError as exc:
+            error = str(exc)
+        self._interferer_status()
+        self._draw_skyplot()
+        if error:
+            return
+        if self.link_budget_enabled and getattr(self, "contact_windows", None):
+            self.run_analysis(keep_selection=True)
+
+    def _interferer_station_changed(self) -> None:
+        self.interferer_gmax_entry.set_text(
+            f"{self._gmax_override[self._interferer_station()]:g}"
+            if self._interferer_station() in getattr(self, "_gmax_override", {}) else "")
+        self._interferer_changed()
+
+    def _interferer_gmax_changed(self) -> None:
+        """Gmax typed in the panel: kept for the interferer's station (as in the 3D Beam View)."""
+        text = self.interferer_gmax_entry.get().strip().replace(",", ".")
+        overrides = self.__dict__.setdefault("_gmax_override", {})
+        station = self._interferer_station()
+        if not text:
+            overrides.pop(station, None)
+        else:
+            try:
+                value = float(text)
+                if not 0.0 < value < 90.0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Interferer", "Gmax must be a number between 0 and 90 dBi.")
+                return
+            overrides[station] = value
+        self._interferer_changed()
 
     def _ground_pattern(self) -> tuple[str, float, float]:
-        """(model, edge taper dB, floor dBi) of the ground antenna pattern chosen in Interferer Check."""
+        """(model, edge taper dB, floor dBi) of the ground antenna pattern chosen in the Interferer panel."""
         model = dict(GROUND_PATTERN_CHOICES).get(self.ground_pattern_var.get(), "s465")
         try:
             taper = float(self.pattern_entries["taper"].get().strip() or 10.0)
@@ -4450,31 +4634,113 @@ class LinkBudgetApp:
         return model, taper, floor
 
     def _pattern_changed(self) -> None:
-        """The ground antenna pattern changed: re-run the budget only when the interferer is in it."""
-        if self.interference_var.get():
-            self._interference_changed()
-        else:
-            try:
-                self._ground_pattern()
-            except ValueError as exc:
-                messagebox.showerror("Ground antenna pattern", str(exc))
-
-    def _show_interferer_changed(self) -> None:
-        self._draw_skyplot()
-        if self.interference_var.get():  # the interferer leaves (or re-enters) the budget with it
-            self._interference_changed()
-
-    def _interference_changed(self) -> None:
-        """Re-run the pass analysis when the interference added to the budget changes."""
-
+        """The ground antenna pattern (or Gmax) changed: same as any change of the interferer."""
         try:
-            self._interference()
+            self._ground_pattern()
         except ValueError as exc:
-            if self.interference_var.get():
-                messagebox.showerror("Interference", str(exc))
+            messagebox.showerror("Ground antenna pattern", str(exc))
             return
-        if self.link_budget_enabled and getattr(self, "contact_windows", None):
-            self.run_analysis(keep_selection=True)
+        if hasattr(self, "_gmax_override") and hasattr(self, "interferer_gmax_entry"):
+            value = self._gmax_override.get(self._interferer_station())
+            self.interferer_gmax_entry.set_text("" if value is None else f"{value:g}")
+        self._interferer_changed()
+
+    def _interferer_parameters(self) -> dict:
+        """The interferer as the 'interferer' section of parameters.json."""
+
+        def _num(text):
+            text = text.strip()
+            return float(text) if text else None
+
+        entries = {key: entry.get() for key, entry in self.interferer_entries.items()}
+        levels = {key: entry.get() for key, entry in self.interference_entries.items()}
+        model, taper, floor = self._ground_pattern()
+        station = self._interferer_station()
+        return {
+            "active": bool(self.interferer_var.get()),
+            "station": station,
+            "azimuth_deg": _num(entries["az"]),
+            "elevation_deg": _num(entries["el"]),
+            "within_deg": _num(entries["radius"]),
+            "i0_dbm_hz": _num(levels["i0"]),
+            "rejection_db": _num(levels["rejection"]),
+            "n0_dbm_hz": _num(levels["n0"]),
+            "gmax_dbi": getattr(self, "_gmax_override", {}).get(station),
+            "pattern": model,
+            "edge_taper_db": taper,
+            "floor_dbi": floor,
+            "polarisation_loss_db": _num(self.interference_pol_loss.get()) or 0.0,
+            "polarisation_main_lobe_only": bool(self.interference_pol_main_var.get()),
+        }
+
+    def _apply_interferer_parameters(self, section) -> None:
+        """Fill the Interferer panel from the 'interferer' section of parameters.json (reset when missing)."""
+
+        if not hasattr(self, "interferer_var"):
+            return
+        section = section if isinstance(section, dict) else {}
+
+        def _text(key):
+            value = section.get(key)
+            return "" if value is None else f"{value:g}"
+
+        self.interferer_var.set(bool(section.get("active", False)))
+        station = section.get("station")
+        self.interferer_station_var.set(station if station in calculations.GROUND_STATIONS else "")
+        for key, name in (("az", "azimuth_deg"), ("el", "elevation_deg"), ("radius", "within_deg")):
+            self.interferer_entries[key].set_text(_text(name))
+        for key, name in (("i0", "i0_dbm_hz"), ("rejection", "rejection_db"), ("n0", "n0_dbm_hz")):
+            self.interference_entries[key].set_text(_text(name))
+        overrides = self.__dict__.setdefault("_gmax_override", {})
+        if station and section.get("gmax_dbi") is not None:
+            overrides[station] = float(section["gmax_dbi"])
+        model = section.get("pattern", "s465")
+        self.ground_pattern_var.set(next((label for label, m in GROUND_PATTERN_CHOICES if m == model),
+                                         GROUND_PATTERN_CHOICES[0][0]))
+        for key, name, default in (("taper", "edge_taper_db", 10.0), ("floor", "floor_dbi", -10.0)):
+            self.pattern_entries[key].delete(0, tk.END)
+            self.pattern_entries[key].insert(0, f"{section.get(name, default):g}")
+        loss = float(section.get("polarisation_loss_db") or 0.0)
+        self.interference_pol_loss.delete(0, tk.END)
+        self.interference_pol_loss.insert(0, f"{loss:g}")
+        self.interference_pol_var.set(next(
+            (label for label, value in INTERFERER_POLARISATIONS if value is not None and value == loss),
+            INTERFERER_POLARISATIONS[-1][0]))
+        self.interference_pol_main_var.set(bool(section.get("polarisation_main_lobe_only", False)))
+        value = overrides.get(self._interferer_station())
+        self.interferer_gmax_entry.set_text("" if value is None else f"{value:g}")
+        self._interferer_status()
+
+    def save_interferer_to_mission(self) -> None:
+        """Write the interferer into the parameters file of the selected mission."""
+
+        path = self.current_param_file
+        if not path:
+            messagebox.showinfo("Interferer", "Select a mission with a parameters file first.")
+            return
+        try:
+            values = self._interferer_parameters()
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+            payload["interferer"] = values
+            self._write_parameters(path, payload)
+        except Exception as exc:
+            messagebox.showerror("Interferer", f"Could not save: {exc}")
+            return
+        self.interference_level_var.set(f"Saved to {path}. " + self.interference_level_var.get())
+
+    def _go_to_interferer(self) -> None:
+        """Show the Interferer panel (from the header badge)."""
+        tabs = self.main_tabs
+        tabs.select(tabs.tabs()[0])
+        self.root.update_idletasks()
+        try:
+            canvas = self._wheel_targets[tabs.select()]()
+            top = canvas.canvasy(0) + self.interferer_frame.winfo_rooty() - canvas.winfo_rooty()
+            height = canvas.bbox("all")[3]
+            canvas.yview_moveto(max(0.0, (top - 20) / height))
+        except Exception:
+            pass
 
     def _pass_summaries(self) -> list[str]:
         """The passes of the contact table, as shown in it."""
@@ -4495,29 +4761,14 @@ class LinkBudgetApp:
         index = (current[0] + step) if current else (0 if step > 0 else count - 1)
         self._select_pass(max(0, min(count - 1, index)))
 
-    def _toggle_interference_here(self) -> None:
-        """'Interferer in the budget' of the Downlink tab: also shows the interferer when turned on."""
-        if self.interference_var.get():
-            shown = self.interferer_var.get()
-            self.interferer_var.set(True)
-            try:
-                self._interference()
-            except ValueError as exc:
-                self.interference_var.set(False)
-                self.interferer_var.set(shown)
-                messagebox.showerror("Interference", f"{exc}\n\nEnter it in Orbit & Passes → Interferer Check.")
-                return
-            self._draw_skyplot()
-        self._interference_changed()
-
-    def _ground_antenna(self) -> tuple[float, float, float, str]:
+    def _ground_antenna(self, name: Optional[str] = None, override: bool = True) -> tuple[float, float, float, str]:
         """(diameter m, downlink frequency GHz, peak gain dBi, where the peak gain comes from) of the ground antenna.
 
         The peak gain is the G/T of the station plus its system noise temperature (as for the Sun noise of
         the pass analysis); without them, a dish of 60 % efficiency.
         """
 
-        name = self.gs_var.get()
+        name = name or self.gs_var.get()
         d_text = self.d_gs_entry.get().strip()
         try:
             diameter = calculations.GROUND_STATION_DIAMETERS.get(name) or (float(d_text) if d_text else 3.0)
@@ -4527,9 +4778,9 @@ class LinkBudgetApp:
             freq = float(self.freq_entry.get())
         except ValueError:
             freq = 2.0
-        override = getattr(self, "_gmax_override", {}).get(name)
-        if override is not None:
-            return diameter, freq, float(override), "set here"
+        value = getattr(self, "_gmax_override", {}).get(name) if override else None
+        if value is not None:
+            return diameter, freq, float(value), "set here"
         if name in calculations.GROUND_STATION_GAINS:
             return diameter, freq, float(calculations.GROUND_STATION_GAINS[name]), "station catalogue"
         try:
@@ -4777,7 +5028,7 @@ class LinkBudgetApp:
 
         def _pattern_chosen(_event=None) -> None:
             antenna["model"] = dict(GROUND_PATTERN_CHOICES)[pattern_choice.get()]
-            self.ground_pattern_var.set(pattern_choice.get())  # the same choice in Interferer Check
+            self.ground_pattern_var.set(pattern_choice.get())  # the same choice in the Interferer panel
             header.config(text=_header_text())
             _draw_inset()
             _update()
@@ -4948,9 +5199,12 @@ class LinkBudgetApp:
                 if crossing_passes else "No pass of the day points towards the interferer."
             )
         if hasattr(self, "interferer_result_var"):
-            hint = ("Select a pass to see where the antenna comes closest to the interferer."
-                    if interferer is not None else
-                    "Tick 'Show interferer' and enter its azimuth and elevation seen from the station.")
+            if interferer is not None:
+                hint = "Select a pass to see where the antenna comes closest to the interferer."
+            elif self.interferer_var.get():
+                hint = (f"The interferer is at {self._interferer_station()}: analyse that station to see it here.")
+            else:
+                hint = "Tick Active and enter the station, azimuth and elevation of the interferer."
             self.interferer_result_var.set(interferer_error or "\n".join(result_lines) or hint)
             self.interferer_result_label.configure(
                 foreground=PALETTE["danger"] if interferer_error or crossing_passes
@@ -8199,6 +8453,13 @@ class LinkBudgetApp:
         # Right of the header: the licence. The project name is in the window title.
         header_right = ttk.Frame(header, style="Header.TFrame")
         header_right.pack(side=tk.RIGHT, fill=tk.Y)
+        # The interferer, whatever the tab: on or off, where, how strong; a click opens its panel.
+        self.interferer_badge = tk.Label(header, text="Interferer: off", cursor="hand2",
+                                         bg=style.lookup("Header.TFrame", "background") or "#1f2a37",
+                                         fg="#9aa4b2", font=(base_font_family, 10))
+        self.interferer_badge.pack(side=tk.RIGHT, padx=(0, 24))
+        self.interferer_badge.bind("<Button-1>", lambda _e: self._go_to_interferer())
+        _add_tooltip(self.interferer_badge, "The interferer (Orbit & Passes → Interferer): click to open it.")
         self.project_var = tk.StringVar(value="")
         self.norad_var = tk.StringVar(value="")
 
@@ -8284,11 +8545,14 @@ class LinkBudgetApp:
                 ttk.Button(row, text=text, width=3, command=lambda step=step: self._step_pass(step)).pack(
                     side=tk.LEFT, padx=(0, 2))
             if interference:
-                check = ttk.Checkbutton(row, text="Interferer in the budget", variable=self.interference_var,
-                                        command=self._toggle_interference_here)
+                check = ttk.Checkbutton(row, text="Interferer", variable=self.interferer_var,
+                                        command=self._interferer_changed)
+                self.downlink_interferer_note = tk.StringVar(value="")
+                ttk.Label(row, textvariable=self.downlink_interferer_note,
+                          foreground=PALETTE["text_muted"]).pack(side=tk.RIGHT)
                 check.pack(side=tk.LEFT, padx=(16, 0))
-                _add_tooltip(check, "Add or remove the interferer of the Orbit & Passes tab (Interferer Check: "
-                                    "Az, El, I0, rejection) to compare the pass with and without it.")
+                _add_tooltip(check, "The interferer of the Orbit & Passes tab (Interferer panel): the same switch, "
+                                    "here to compare the pass with and without it.")
 
         setup_tab = _scroll_tab("Orbit & Passes")
         downlink_tab = _scroll_tab("Downlink")
@@ -8965,6 +9229,7 @@ class LinkBudgetApp:
         # up to date whenever a tab is opened.
         self._pass_loss_settings()
         self.main_tabs.bind("<<NotebookTabChanged>>", lambda _e: self._pass_loss_settings(), add="+")
+        self.main_tabs.bind("<<NotebookTabChanged>>", lambda _e: self._check_statistics_current(), add="+")
 
 
 def setup_gui():
