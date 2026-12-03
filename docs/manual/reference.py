@@ -408,7 +408,7 @@ def chapters(m, root=None):
                               "Use backup antennas is ticked."],
     ], [4.6, 1.6, 3.4, 6.9], mono_cols=(0,))
     story.append(P(
-        "<b>Minimum elevation</b> (Observation Settings, key <font face='Courier'>min_elevation_deg</font>, empty: "
+        "<b>Minimum elevation</b> (Ground Station &amp; Date, key <font face='Courier'>min_elevation_deg</font>, empty: "
         "5°, allowed −5° to 90°) and the optional <b>horizon mask</b> "
         "(<font face='Courier'>horizon_masks/&lt;station&gt;.txt</font> or .csv: azimuth from North clockwise "
         "and minimum elevation, one point per line, interpolated linearly with wrap-around at North) give the "
