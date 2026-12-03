@@ -4138,7 +4138,8 @@ class LinkBudgetApp:
              "(22 dB for an LTE filter)."),
             ("n0", "N0 [dBm/Hz]", "k·Tsys", 7,
              "Noise density at the same point of the chain as the interference (e.g. from the station's link "
-             "budget). Empty: k·Tsys of the station at each elevation, at the antenna input like the G/T."),
+             "budget). Empty: k·Tsys with Tsys = Gmax - G/T of the station at each elevation, at the antenna output "
+             "like I0."),
         ):
             ttk.Label(level, text=label).pack(side=tk.LEFT, padx=(0, 4))
             entry = _PlaceholderEntry(level, placeholder, width=width)
@@ -4196,7 +4197,7 @@ class LinkBudgetApp:
         self.interference_level_var.set(
             f"Added to the DL budget: I0 at the receiver = {i0:g} dBm/Hz + S.465 gain towards the interferer "
             f"(Gmax {peak:.1f} dBi) - {rejection:g} dB rejection, against "
-            + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys of the station."))
+            + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys, Tsys = Gmax - G/T."))
         return link_core.Interference(az, el, i0, peak, rejection, n0)
 
     def _interference_changed(self) -> None:

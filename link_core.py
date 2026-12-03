@@ -115,9 +115,10 @@ class Interference:
     (0 dBi) antenna at the station; it enters the receiver with the ground
     antenna gain towards it (ITU-R S.465, ``peak_gain_dbi`` and the diameter
     of the station) less ``rejection_db`` (e.g. a filter against an
-    out-of-band emitter), and adds to N0 like the Sun noise. ``n0_dbm_hz``,
-    when given, is the noise density at the same point of the receiver chain
-    as the interference, used instead of k·Tsys of the station.
+    out-of-band emitter), and adds to N0 like the Sun noise. N0 is k·Tsys with
+    Tsys = Gmax / (G/T) at each sample (the G/T of the pass, with the Sun), the
+    noise at the antenna output where the carrier has Gmax; ``n0_dbm_hz``,
+    when given, replaces it (a density at the same point of the chain).
     """
 
     az_deg: float
@@ -355,7 +356,7 @@ class PassAnalysis:
             text += (
                 f"\nInterferer Az {it.az_deg:g}°, El {it.el_deg:g}°: I0 {it.i0_dbm_hz:g} dBm/Hz at 0 dBi"
                 f"\n  + S.465 gain (Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection, "
-                + (f"N0 {it.n0_dbm_hz:g} dBm/Hz" if it.n0_dbm_hz is not None else "N0 = k·Tsys")
+                + (f"N0 {it.n0_dbm_hz:g} dBm/Hz" if it.n0_dbm_hz is not None else "N0 = k·Gmax/(G/T)")
             )
         if self._sun_applies():
             flux = self.link.solar_flux_sfu
@@ -440,12 +441,9 @@ class PassAnalysis:
             i0_rx = it.i0_dbm_hz + gain - it.rejection_db
             if it.n0_dbm_hz is not None:
                 tsys = np.full_like(elevation, 10 ** ((it.n0_dbm_hz - 30.0) / 10.0) / BOLTZMANN_J_K)
-            elif tsys_grid is not None:
-                tsys = calculations.interpolate_vs_elevation(elevation, grid, tsys_grid)
-                if sun_db is not None:
-                    tsys = tsys * 10 ** (sun_db / 10.0)
             else:
-                # Constant G/T: the noise temperature the peak gain and the G/T imply.
+                # The noise temperature the peak gain and the G/T (with the Sun) imply at each sample, so that
+                # I0 and N0 are both referred to the antenna output with the gain of the carrier.
                 tsys = 10 ** ((it.peak_gain_dbi - gt) / 10.0)
             interference_db = interference_degradation_db(i0_rx, tsys)
             gt = gt - interference_db
