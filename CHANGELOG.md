@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Sky plot: Interferer (check box, Az, El, Within): a fixed interferer seen from the station, drawn as a red × with its zone (Within degrees around it; empty: half the 3 dB beamwidth of the ground antenna, 70 λ/D). The passes of the day that bring the antenna into the zone are drawn in red and listed; for the selected pass the stretch inside the zone is red and the window gives the azimuth, elevation and time at which the antenna enters and leaves the zone and of the closest approach (also marked on the plot). The pass is resampled every second or so (calculations.interferer_approach), so a narrow zone is not stepped over between the samples.
+- Orbit & Passes: sky plot next to the contact table, a small polar plot of azimuth (North up, clockwise) and elevation (centre 90°): every pass of the day in grey, the selected one in blue (start, end, highest point), the area below the minimum elevation and the horizon mask shaded; Save Sky Plot... exports it as PNG, PDF or SVG.
+- Show Constellation: the ground tracks are drawn over a world map (land masses of Natural Earth 1:110m, public domain, in assets/world_land.json; packaged with the other assets).
 - Orbit & Passes: Simultaneous with station: a second station (e.g. the one the satellite dumps to) and the elevation above which it counts there (e.g. 3°, above which the satellite transmits to it; empty: the Min Elevation); the contact table gives the minutes of each contact during which the satellite sees both stations, and that common window; with Analyse the common minutes only, the contacts, plots, tables and link budgets cover only those common minutes.
 - ground_stations.csv: TSS Tromso, Tromsø Satellite Station (69.6625° N, 18.9408° E, 100 m).
 - PFD limit and margin no longer shown as columns of the contact and pass tables (still in the exported CSV): a pass, or a sample, above the limit is red, and hovering the contact row says by how much.
