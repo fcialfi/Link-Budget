@@ -228,7 +228,8 @@ def test_statistics_report_html_sections_and_3d(tmp_path):
     row = ["15:30 #2", "2026-10-01 10:00:00", "10:10:00", "30.0", "3.1", "20.0", "8.0", "6.0", "2.0", "6.0 / -12.0"]
     context = statistics_report.StatisticsReportContext(
         title="TEST – Statistics", period="TEST over G, 1 day", settings=[("Satellite", "TEST")],
-        summary_lines=["Passes: 2"], interference_note="1 of 1 passes.", interference_rows=[row])
+        summary_lines=["Passes: 2"], interference_rows=[row],
+        interference_constraints=[("Interferer", "G, Az 206°, El 0°")])
     curve = {"angles": [0.0, 10.0, 180.0], "gains": [32.0, 7.0, -10.0]}
     view = {"label": "pass", "station": "G", "times": ["a", "b"], "az": [200.0, 206.0], "el": [5.0, 1.0],
             "sep": [4.0, 1.0], "gain": [20.0, 30.0], "interferer": {"az": 206.0, "el": 0.0}, "half_width": 2.0,
@@ -239,6 +240,7 @@ def test_statistics_report_html_sections_and_3d(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "show3d(0)" in text and "15:30 #2" in text and "Passes: 2" in text
     assert "Per Station" not in text and "Inputs" not in text  # only the chosen sections
+    assert "Constraints" in text and "G, Az 206°, El 0°" in text
     assert "<dl class='legend'>" in text and "usable minutes lost to the interference" in text  # column legend
 
     pdf = tmp_path / "report.pdf"

@@ -31,6 +31,8 @@ class StatisticsReportContext:
     # Interference at the interferer's station: a note (what is listed) and the rows of its table.
     interference_note: str = ""
     interference_rows: List[List[str]] = field(default_factory=list)
+    # (name, value) of what the Interference table was computed with (interferer, antenna, thresholds, filter).
+    interference_constraints: List[Tuple[str, str]] = field(default_factory=list)
 
 
 INTERFERENCE_HEAD = ["Satellite", "Start (UTC)", "End", "Max El [°]", "Min sep. [°]", "Max degr. [dB]",
@@ -122,13 +124,15 @@ ALL_SECTIONS = frozenset(key for key, _title in SECTIONS)
 
 def report_tables(result, context: "StatisticsReportContext") -> list:
     """The tables of the report, in order: dicts with key, title, note, head, rows, widths (fractions of the
-    page width, for the PDF), left_cols (left-aligned columns) and legend ((heading, meaning) of the columns).
+    page width, for the PDF), left_cols (left-aligned columns), legend ((heading, meaning) of the columns) and
+    constraints ((name, value) of what the table was computed with; may be empty).
     Shared by the PDF and the HTML reports."""
 
     tables = []
     if context.interference_note or context.interference_rows:
         tables.append(dict(key="interference", title="Interference", note=context.interference_note,
                            head=INTERFERENCE_HEAD, rows=context.interference_rows,
+                           constraints=list(context.interference_constraints),
                            widths=[0.09, 0.19, 0.09, 0.07, 0.07, 0.08, 0.09, 0.09, 0.07, 0.16], left_cols=3))
     if getattr(result, "stations", None):
         tables.append(dict(
@@ -165,6 +169,7 @@ def report_tables(result, context: "StatisticsReportContext") -> list:
         widths=[0.17, 0.09, 0.27, 0.08, 0.09, 0.09, 0.11, 0.1], left_cols=3))
     for spec in tables:
         spec["legend"] = column_legend(spec["key"], spec["head"])
+        spec.setdefault("constraints", [])
     return tables
 
 
@@ -205,6 +210,8 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
         "h1": ParagraphStyle("h1", parent=base, fontName="Helvetica-Bold", fontSize=12, leading=15,
                              textColor=color(_TITLE), spaceBefore=10, spaceAfter=5),
         "body": base,
+        "h2": ParagraphStyle("h2", parent=base, fontName="Helvetica-Bold", fontSize=9, leading=12,
+                             textColor=color(_TITLE), spaceBefore=2, spaceAfter=3),
         "small": ParagraphStyle("small", parent=base, fontSize=8, leading=10.5, textColor=color(_MUTED)),
         "legend": ParagraphStyle("legend", parent=base, fontSize=7.5, leading=9.5, textColor=color(_MUTED),
                                  leftIndent=8, firstLineIndent=-8),
@@ -223,13 +230,15 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
         """Title and table(s) on one page when they fit; split (column titles repeated) only when longer."""
         return [CondPageBreak(35 * mm), KeepTogether([Paragraph(_rich(text), styles["h1"]), *flowables])]
 
-    def table(head: List[str], rows: List[List[str]], widths: List[float], left_cols: int = 1) -> Table:
+    def table(head: List[str], rows: List[List[str]], widths: List[float], left_cols: int = 1,
+              header: bool = True) -> Table:
         data = [[Paragraph(_rich(h), styles["head"] if k < left_cols else styles["head_right"])
-                 for k, h in enumerate(head)]]
+                 for k, h in enumerate(head)]] if header else []
         for row in rows:
-            data.append([Paragraph(_rich(v), styles["cell"] if k < left_cols else styles["cell_right"])
+            data.append([Paragraph(_rich(v) if header or k else f"<b>{_rich(v)}</b>",
+                                   styles["cell"] if k < left_cols else styles["cell_right"])
                          for k, v in enumerate(row)])
-        t = Table(data, colWidths=[content_w * w for w in widths], repeatRows=1)
+        t = Table(data, colWidths=[content_w * w for w in widths], repeatRows=1 if header else 0)
         style = [
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 2.5),
@@ -238,10 +247,13 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
             ("RIGHTPADDING", (0, 0), (-1, -1), 4),
             ("LINEBELOW", (0, 0), (-1, -1), 0.4, color(_BORDER)),
             ("BOX", (0, 0), (-1, -1), 0.6, color(_BORDER)),
-            ("BACKGROUND", (0, 0), (-1, 0), color(_HEAD_BG)),
-            ("LINEBELOW", (0, 0), (-1, 0), 0.8, color(_MUTED)),
         ]
-        for i in range(2, len(data), 2):
+        if header:
+            style += [("BACKGROUND", (0, 0), (-1, 0), color(_HEAD_BG)),
+                      ("LINEBELOW", (0, 0), (-1, 0), 0.8, color(_MUTED))]
+        else:  # name/value rows: the names (in bold) on the header colour
+            style.append(("BACKGROUND", (0, 0), (0, -1), color(_HEAD_BG)))
+        for i in range(2, len(data), 2) if header else ():
             style.append(("BACKGROUND", (0, i), (-1, i), color(_ROW_ALT)))
         t.setStyle(TableStyle(style))
         return t
@@ -300,12 +312,16 @@ def build_statistics_report_pdf(file_path: str, result, context: StatisticsRepor
         if spec["key"] == "passes" and len(rows) > max_pass_rows:
             note = f"First {max_pass_rows} of {len(rows)} passes; all of them are in the CSV and HTML exports."
             rows = rows[:max_pass_rows]
+        if spec["constraints"]:
+            flowables += [Paragraph("Constraints", styles["h2"]),
+                          table(["", ""], spec["constraints"], [0.18, 0.82], left_cols=2, header=False),
+                          Spacer(1, 2.5 * mm)]
         if note:
             flowables += [Paragraph(_rich(note), styles["small"]), Spacer(1, 1.5 * mm)]
         if rows:
             flowables.append(table(spec["head"], rows, spec["widths"], left_cols=spec["left_cols"]))
             if spec["legend"]:
-                flowables.append(Spacer(1, 1.5 * mm))
+                flowables += [Spacer(1, 1.5 * mm), Paragraph("Legend", styles["h2"])]
                 flowables += [Paragraph(f"<b>{_rich(h)}</b>: {_rich(text)}", styles["legend"])
                               for h, text in spec["legend"]]
         story += section(spec["title"], *flowables)

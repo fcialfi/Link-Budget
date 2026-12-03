@@ -3523,10 +3523,38 @@ class LinkBudgetApp:
         for row in rows:  # "EPS-Sterna 15:30 #2" -> "15:30 #2": the mission is in the title
             match = re.search(r"\d{1,2}:\d{2} #\d+$", row[0])
             row[0] = match.group(0) if match else row[0]
-        note = getattr(self, "_interference_pdf_note", "")
-        if len(rows) > max_rows:
-            note += f" First {max_rows} of {len(rows)}; all the passes are in the CSV export."
-        return {"interference_note": note, "interference_rows": rows[:max_rows]}
+        note = f"First {max_rows} of {len(rows)} passes; all of them are in the CSV export." if len(rows) > max_rows else ""
+        return {"interference_note": note, "interference_rows": rows[:max_rows],
+                "interference_constraints": list(getattr(self, "_interference_constraints", []))}
+
+    def _interference_constraint_rows(self, inputs, below: int, total: int, hidden: int, min_minutes: float) -> list:
+        """(name, value) of what the Interference table was computed with and which passes it lists."""
+        station, interference = inputs["interference"]
+        budget = inputs.get("budget") or {}
+        model = "circular aperture" if interference.pattern_model == "aperture" else "ITU-R S.465"
+        pattern = (f"{model}, {interference.edge_taper_db:g} dB edge taper, floor {interference.floor_dbi:g} dBi"
+                   if interference.pattern_model == "aperture" else f"{model}, floor -10 dBi")
+        interferer = f"{station}, Az {interference.az_deg:g}°, El {interference.el_deg:g}°"
+        level = f"I0 {interference.i0_dbm_hz:g} dBm/Hz, rejection {interference.rejection_db:g} dB"
+        if interference.polarisation_loss_db:
+            level += (f", polarisation loss {interference.polarisation_loss_db:g} dB"
+                      + (" (main lobe only)" if interference.polarisation_main_lobe_only else ""))
+        level += (f", N0 {interference.n0_dbm_hz:g} dBm/Hz" if interference.n0_dbm_hz is not None
+                  else ", N0 = k·Tsys (Tsys = Gmax / (G/T))")
+        rows = [
+            ("Interferer", interferer),
+            ("Interference", level),
+            ("Ground antenna", f"Gmax {interference.peak_gain_dbi:.1f} dBi, pattern {pattern}"),
+        ]
+        if budget:
+            rows.append(("Usable", f"margin (Eb/No minus the required Eb/No, {budget.get('required_ebno', 0.0):g} dB) "
+                                   f"at least the required margin ({budget.get('required_margin', 0.0):g} dB)"))
+        listed = (f"{below} of {total} passes below the required margin with the interferer"
+                  if self.stats_interf_below_var.get() else f"all {total} passes ({below} below the required margin)")
+        if hidden:
+            listed += f"; {hidden} passes shorter than {min_minutes:g} min left out"
+        rows.append(("Listed", listed + "; the most degraded first"))
+        return rows
 
     def _fill_interference_table(self, inputs) -> None:
         """Passes over the interferer's station, the most degraded first."""
@@ -3550,14 +3578,9 @@ class LinkBudgetApp:
         below = [p for p in long_enough if p.min_margin_with_db < required]
         shown = below if self.stats_interf_below_var.get() else long_enough
         hidden = len(log) - len(long_enough)
-        # The same list in the PDF report.
-        self._interference_pdf_note = (
-            f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required margin "
-            f"({required:g} dB) with the interferer"
-            + (f" ({hidden} passes shorter than {min_s / 60:g} min left out)" if hidden else "")
-            + ("; those are listed" if self.stats_interf_below_var.get() else "; all are listed")
-            + ", the most degraded first. Usable: margin ≥ the required margin; 'w/o' adds back the C/N0 loss "
-              "of the interference. Min sep.: closest angle between the antenna axis and the interferer.")
+        # The same list in the reports, with what it was computed with.
+        self._interference_constraints = self._interference_constraint_rows(
+            inputs, len(below), len(long_enough), hidden, min_s / 60.0)
         self.stats_interf_hint_var.set(
             f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required "
             f"margin ({required:g} dB) with the interferer"
