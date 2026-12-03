@@ -229,3 +229,31 @@ def test_interference_polarisation_loss(params):
     outside = frames["main"].loc[seen, "Interferer Separation (°)"] >= edge
     assert outside.any()
     assert np.allclose(i0["main"][outside], i0["none"][outside], atol=0.011)
+
+
+def test_orbit_epoch_given_or_default():
+    utc = datetime.timezone.utc
+    assert link_core.orbit_epoch({"epoch": "2026-12-03"}, datetime.date(2027, 1, 1)) == \
+        datetime.datetime(2026, 12, 3, tzinfo=utc)
+    assert link_core.orbit_epoch({"epoch": None}, datetime.date(2027, 1, 1)) == \
+        datetime.datetime(2027, 1, 1, tzinfo=utc)
+    assert link_core.orbit_epoch(None, datetime.date(2027, 1, 1)) == datetime.datetime(2027, 1, 1, tzinfo=utc)
+    with pytest.raises(ValueError):
+        link_core.orbit_epoch({"epoch": "03/12/2026"}, datetime.date(2027, 1, 1))
+
+
+def test_one_epoch_gives_passes_that_move_from_day_to_day():
+    """Propagated from one epoch, a sun-synchronous satellite does not repeat the same passes every day
+    (the passes of a day must not depend on which day the TLE was built for)."""
+    orbit = {"altitude_km": 595.6, "ltan": ["15:30"], "inclination_deg": 97.794}
+    epoch = link_core.orbit_epoch({"epoch": "2026-12-03"}, None)
+    (_name, tle), = link_core.constellation_tles(orbit, epoch, "S")
+    station = link_core.Station("Punta Arenas", -52.93, -70.85, 20.0)
+    analysis = link_core.PassAnalysis(tle, station, None, 3.0)
+
+    def first_start(day):
+        frame = analysis.day(link_core.utc_midnight(day))
+        return analysis.contacts(frame)[0][0]
+
+    day1, day3 = first_start(datetime.date(2026, 12, 3)), first_start(datetime.date(2026, 12, 5))
+    assert abs((day3 - day1).total_seconds() - 2 * 86400) > 600  # not the same time of day
