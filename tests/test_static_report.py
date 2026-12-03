@@ -247,3 +247,16 @@ def test_constraints_and_legend(budget):
     assert "does not depend on time" in rows["Analysis period"]
     terms = [t for t, _ in static_report.legend_rows(0.1, tolerances=True, pfd=False)]
     assert "Data Recovery Margin" in terms and "PDF" in terms and "PFD Margin" not in terms
+
+
+def test_static_report_html(tmp_path, budget):
+    import html_report
+
+    context = static_report.ReportContext(title="T", direction="Downlink", station="G", elevation_deg=5.0,
+                                          link_availability_pct=99.9, input_groups=[("Ground", [("Station", "G")])])
+    path = tmp_path / "static.html"
+    html_report.build_static_report_html(str(path), budget, {"required_margin_db": 3.0}, context)
+    text = path.read_text(encoding="utf-8")
+    for heading in ("Constraints", "Summary", "Input and Derived Parameters", "Link Budget", "Legend",
+                    "Method and Assumptions"):
+        assert f"<h2>{heading}</h2>" in text

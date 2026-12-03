@@ -310,3 +310,146 @@ def build_statistics_report_html(file_path: str, result, context: StatisticsRepo
     parts.append("</body></html>")
     with open(file_path, "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
+
+
+# ---- Static (fixed-elevation) link budget -------------------------------------------------------------------
+
+_STATIC_STYLE = """
+.pass { color: #2e7d32; font-weight: bold; }
+.fail { color: #d64545; font-weight: bold; }
+.verdict { font-weight: bold; font-size: 14px; margin: 4px 0 8px; }
+tr.group td { background: #e3f0fa !important; font-weight: bold; color: #12355b; }
+tr.emph td { font-weight: bold; }
+table.inputs td.v { font-weight: bold; }
+ul.method li { margin-bottom: 4px; font-size: 13px; }
+p.body { font-size: 13px; }
+"""
+
+
+def _table(head, rows, left: int = 1, classes=None) -> str:
+    """An HTML table: ``head`` (None: no header row), rows of cell texts (already escaped HTML)."""
+    out = ["<table>"]
+    if head:
+        out.append("<thead><tr>" + "".join(f"<th class='{'l' if k < left else ''}'>{h}</th>"
+                                           for k, h in enumerate(head)) + "</tr></thead>")
+    out.append("<tbody>")
+    for i, row in enumerate(rows):
+        cls = (classes or {}).get(i, "")
+        out.append(f"<tr class='{cls}'>" + "".join(f"<td class='{'l' if k < left else ''}'>{c}</td>"
+                                                   for k, c in enumerate(row)) + "</tr>")
+    out.append("</tbody></table>")
+    return "".join(out)
+
+
+def _badge(status) -> str:
+    return {"pass": "<span class='pass'>PASS</span>", "fail": "<span class='fail'>FAIL</span>"}.get(status, "–")
+
+
+def build_static_report_html(file_path: str, budget: dict, extra_info: dict, context) -> None:
+    """Write the fixed-elevation link budget report (the content of the static PDF) as one HTML file."""
+    import static_report as sr
+
+    generated_at = context.generated_at or datetime.now(timezone.utc)
+    rain_p = sr.rain_percentage(context.link_availability_pct)
+    rain_head = f"Rain Faded (p = {rain_p:g}%)"
+    parts = [f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>{_e(context.title)}</title>",
+             f"<style>{_STYLE}{_STATIC_STYLE}</style></head><body>",
+             "<header><b>Link Budget Tool · Static Link Budget Report</b>"
+             + (f" · {_e(context.project)}" if context.project else "")
+             + f"<div class='sub'>{_e(context.direction)} · Generated {generated_at:%Y-%m-%d %H:%M UTC}"
+             + (f" · Link Budget Tool {_e(context.app_version)}" if context.app_version else "")
+             + "</div></header><main>"]
+    if context.project:
+        parts.append(f"<div class='project'>PROJECT: {_e(context.project.upper())}</div>")
+    subtitle = f"{context.direction} · {context.station} · elevation {context.elevation_deg:g}°"
+    if "frequency_mhz" in budget:
+        subtitle = (f"{context.direction} · {context.station} · {budget['frequency_mhz']:.1f} MHz · "
+                    f"elevation {context.elevation_deg:g}°")
+    if "slant_range_km" in budget:
+        subtitle += f" · slant range {budget['slant_range_km']:.1f} km"
+    parts.append(f"<h1>{_e(context.title)}</h1><div class='period'>{_e(subtitle)}</div>")
+
+    # Constraints
+    parts.append("<h2>Constraints</h2><table class='kv'>" + "".join(
+        f"<tr><th class='l'>{_e(k)}</th><td class='l'>{_e(v)}</td></tr>"
+        for k, v in sr.constraint_rows(budget, extra_info, context)) + "</table>")
+
+    # Summary
+    checks = sr.summary_checks(budget, extra_info)
+    overall, verdict_text = sr.summary_verdict(checks)
+    if overall == "fail":
+        verdict = "<span class='fail'>Requirement not met:</span> " + _e(verdict_text.split(": ", 1)[-1])
+    elif overall == "pass":
+        verdict = "<span class='pass'>All checked requirements are met</span> in both conditions."
+    else:
+        verdict = _e(verdict_text)
+    parts.append(f"<h2>Summary</h2><div class='verdict'>{verdict}</div>")
+    if checks:
+        parts.append(_table(["Key result", "Clear Sky", _e(rain_head), "Requirement", "Status"],
+                            [[f"<b>{_e(c.label)}</b>", sr._fmt(c.clear), sr._fmt(c.rain), _e(c.requirement),
+                              _badge(c.status)] for c in checks]))
+    for note in sr.analysis_notes(extra_info, budget):
+        parts.append(f"<p class='note'><span class='fail'>Note:</span> {_e(note)}</p>")
+
+    # Inputs and derived parameters
+    groups = [(title, items) for title, items in context.input_groups if items]
+    entered = {label for _t, items in groups for label, _v in items}
+    info = [(label, value) for label, value in sr.info_rows(budget, extra_info)
+            if label not in entered and label != "Weather Availability [%]"]
+    if info:
+        groups.append(("Derived Parameters", info))
+    if groups:
+        rows, classes = [], {}
+        for title, items in groups:
+            classes[len(rows)] = "group"
+            rows.append([_e(title), "", "", ""])
+            for k in range(0, len(items), 2):
+                pair = list(items[k:k + 2]) + [("", "")] * (2 - len(items[k:k + 2]))
+                rows.append([_e(pair[0][0]), f"<b>{_e(pair[0][1])}</b>", _e(pair[1][0]), f"<b>{_e(pair[1][1])}</b>"])
+        parts.append("<h2>Input and Derived Parameters</h2>" + _table(None, rows, left=4, classes=classes))
+
+    # Link budget
+    rows, classes, group = [], {}, None
+    for row in sr.link_budget_rows(budget, extra_info.get("required_margin_db")):
+        if row.group != group:
+            group = row.group
+            classes[len(rows)] = "group"
+            rows.append([_e(group), "", ""])
+        cells = [_e(row.label)]
+        for value in (row.clear, row.rain):
+            status = row.status(value)
+            cells.append(sr._fmt(value) + (f" {_badge(status)}" if status else ""))
+        if row.emphasis:
+            classes[len(rows)] = "emph"
+        rows.append(cells)
+    parts.append("<h2>Link Budget</h2>" + _table(["Parameter", "Clear Sky", _e(rain_head)], rows, classes=classes))
+
+    # PFD
+    pfd = sr.pfd_rows(budget, extra_info) if sr.pfd_applicable(extra_info) else []
+    if pfd:
+        parts.append(f"<h2>Power Flux Density (regulatory check)</h2><p class='body'>{_e(sr.PFD_EXPLANATION)}</p>")
+        parts.append(_table(["Parameter", "Value", "Status"],
+                            [[_e(r.label), sr._fmt(r.value, r.digits), _badge(r.status())] for r in pfd]))
+        for note in sr.pfd_notes(budget, extra_info):
+            parts.append(f"<p class='note fail'>{_e(note)}</p>")
+
+    # Tolerances
+    tol = sr.tolerance_rows(budget, "rain_faded")
+    if tol:
+        parts.append(f"<h2>Link Budget with Tolerances (Rain Faded, p = {rain_p:g}%)</h2>"
+                     f"<p class='body'>{_e(sr.TOLERANCE_TABLE_EXPLANATION)}</p>")
+        parts.append(_table(
+            ["Parameter", "Nominal", "Favourable", "Adverse", "Mean", "Variance [dB²]", "PDF"],
+            [[_e(r.label)] + [f"{v:.2f}" for v in (r.nominal, r.favourable, r.adverse, r.mean)]
+             + [f"{r.variance:.3f}", _e(r.distribution)] for r in tol],
+            classes={i: "emph" for i, r in enumerate(tol) if r.emphasis}))
+
+    # Legend and method
+    legend = sr.legend_rows(rain_p, bool(tol), bool(pfd))
+    parts.append("<h2>Legend</h2><dl class='legend'>"
+                 + "".join(f"<dt>{_e(t)}</dt><dd>{_e(text)}</dd>" for t, text in legend) + "</dl>")
+    parts.append("<h2>Method and Assumptions</h2><ul class='method'>"
+                 + "".join(f"<li>{_e(item)}</li>" for item in sr.method_items(budget)) + "</ul>")
+    parts.append("<footer>Exostaff · Link Budget Tool</footer></main></body></html>")
+    with open(file_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(parts))

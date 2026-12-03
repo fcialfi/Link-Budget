@@ -7324,6 +7324,7 @@ class LinkBudgetApp:
             calc_button.configure(style="Tool.Accent.TButton")
             export_button.state(["disabled"])
             pdf_button.state(["disabled"])
+            html_button.state(["disabled"])
             stale_label.pack(anchor="w", before=status_label)
             verdict_title.configure(text="⚠ OUTDATED", fg=PALETTE["warning"])
             for key in result_pages:
@@ -7514,6 +7515,7 @@ class LinkBudgetApp:
             last_report.clear()
             export_button.state(["disabled"])
             pdf_button.state(["disabled"])
+            html_button.state(["disabled"])
             try:
                 elevation_deg = _field("elevation_deg", _parse_required)
                 sat_altitude_km = _field("sat_altitude_km", _parse_required)
@@ -7834,6 +7836,7 @@ class LinkBudgetApp:
                 ),
             )
             pdf_button.state(["!disabled"])
+            html_button.state(["!disabled"])
             results_state["fresh"] = True
             calc_button.configure(style="Tool.TButton")
             if current_page["key"] not in result_pages:
@@ -7974,6 +7977,31 @@ class LinkBudgetApp:
                 return
             status_var.set(f"PDF report saved to {os.path.abspath(file_path)}")
 
+        def _export_html():
+            if not last_report:
+                return
+            direction_slug = "downlink" if rx_is_ground_station else "uplink"
+            file_path = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export Fixed-Elevation Link Budget Report",
+                initialfile=(
+                    _project_slug(self.project_var.get())
+                    + f"static_link_budget_{direction_slug}_{datetime.now():%Y%m%d}.html"
+                ),
+                defaultextension=".html",
+                filetypes=[("HTML Files", "*.html"), ("All Files", "*.*")],
+            )
+            if not file_path:
+                return
+            try:
+                html_report.build_static_report_html(
+                    file_path, last_report["budget"], last_report["extra_info"], last_report["context"]
+                )
+            except Exception as exc:
+                messagebox.showerror("Export Error", f"Failed to create the HTML report: {exc}", parent=win)
+                return
+            status_var.set(f"HTML report saved to {os.path.abspath(file_path)}")
+
         # Toolstrip: groups of large buttons, each with its caption below, as
         # in the MATLAB toolstrip.
         def _tool_group(caption: str, first: bool = False) -> ttk.Frame:
@@ -8016,8 +8044,12 @@ class LinkBudgetApp:
         export_button.pack(side=tk.LEFT, padx=(0, 6))
         export_button.state(["disabled"])
         pdf_button = ttk.Button(export_group, text="Export PDF...", command=_export_pdf, style="Tool.TButton")
-        pdf_button.pack(side=tk.LEFT)
+        pdf_button.pack(side=tk.LEFT, padx=(0, 6))
         pdf_button.state(["disabled"])
+        html_button = ttk.Button(export_group, text="Export HTML...", command=_export_html, style="Tool.TButton")
+        html_button.pack(side=tk.LEFT)
+        html_button.state(["disabled"])
+        _add_tooltip(html_button, "The same report as one HTML file (opens in any browser).")
         _add_tooltip(
             pdf_button,
             "Create a PDF report (A4) of the last calculation: summary with pass/fail checks, "
