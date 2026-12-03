@@ -650,7 +650,7 @@ def content():
         "(served minutes, volume, busy time, minutes with more than one satellite usable).",
         "The <b>Per Station</b> table is also given for one satellite and several stations. Normally one "
         "antenna per site is used, the others being backups; with <b>Use backup antennas</b> (lbtool.py: "
-        "--backup-antennas) a station serves as many satellites at a time as its antennas (last column of "
+        "--backup-antennas) a station serves as many satellites at a time as its antennas (antennas column of "
         "ground_stations.csv). Busy is the share of the antenna time in use, Contention the minutes with more "
         "satellites usable than antennas.",
     ])

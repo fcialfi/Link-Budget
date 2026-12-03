@@ -47,7 +47,7 @@ def test_load_ground_stations_missing_file(tmp_path):
 def test_load_ground_stations_wrong_field_count(tmp_path):
     gs_file = tmp_path / "ground_stations.txt"
     gs_file.write_text("OnlyThreeFields, 1.0, 2.0\n")
-    with pytest.raises(ValueError, match="4 to 9 comma-separated fields"):
+    with pytest.raises(ValueError, match="4 to 10 comma-separated fields"):
         calculations.load_ground_stations(str(gs_file))
 
 
@@ -1247,6 +1247,24 @@ def test_ground_stations_csv_with_header(tmp_path):
     antennas = {}
     stations, _ = calculations._read_ground_stations(str(excel), {}, antennas)
     assert stations == {"C": (1.5, 2.5, 5.0)} and antennas == {"C": 3}
+
+
+def test_ground_stations_peak_gain_column(tmp_path):
+    path = tmp_path / "stations.csv"
+    calculations.write_ground_stations(str(path), [
+        {"name": "A", "latitude_deg": 1.0, "longitude_deg": 2.0, "altitude_m": 3.0, "gain_dbi": 32.0},
+        {"name": "B", "latitude_deg": 4.0, "longitude_deg": 5.0, "altitude_m": 6.0},
+    ])
+    gains = {}
+    calculations._read_ground_stations(str(path), {}, {}, gains)
+    assert gains == {"A": 32.0}
+
+
+def test_bundled_catalogue_punta_arenas_gmax():
+    gains = {}
+    calculations._read_ground_stations(
+        os.path.join(os.path.dirname(calculations.__file__), "ground_stations.csv"), {}, {}, gains)
+    assert gains.get("Punta Arenas") == 32.0
 
 
 def test_sky_circle_is_at_the_radius():
