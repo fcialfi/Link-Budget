@@ -2700,8 +2700,10 @@ class LinkBudgetApp:
         station_box = ttk.Frame(inputs)
         station_box.pack(side=tk.LEFT, anchor="n", padx=(10, 0))
         ttk.Label(station_box, text="Ground Stations (select one or more)").pack(anchor="w")
+        list_row = ttk.Frame(station_box)
+        list_row.pack(anchor="w", pady=(2, 0))
         self.stats_station_list = tk.Listbox(
-            station_box,
+            list_row,
             selectmode=tk.MULTIPLE,
             height=6,
             width=24,
@@ -2714,7 +2716,11 @@ class LinkBudgetApp:
             highlightthickness=1,
             highlightbackground=PALETTE["border"],
         )
-        self.stats_station_list.pack(anchor="w", pady=(2, 0))
+        self.stats_station_list.pack(side=tk.LEFT)
+        # Shown only when the catalogue is longer than the list (see _refresh_statistics_stations).
+        self.stats_station_scroll = ttk.Scrollbar(list_row, orient=tk.VERTICAL,
+                                                  command=self.stats_station_list.yview)
+        self.stats_station_list.configure(yscrollcommand=self.stats_station_scroll.set)
         _add_tooltip(
             self.stats_station_list,
             "The stations of the network. Each one uses its horizon mask and antenna diameter "
@@ -2885,6 +2891,13 @@ class LinkBudgetApp:
         ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"],
                   wraplength=1250, justify="left").pack(
             anchor="w", pady=(0, 4))
+        self.stats_interf_below_var = tk.BooleanVar(value=True)
+        below = ttk.Checkbutton(
+            interf_frame, text="Only the passes that go below the required margin with the interferer",
+            variable=self.stats_interf_below_var,
+            command=lambda: self._fill_interference_table(getattr(self, "stats_inputs", None) or {}))
+        below.pack(anchor="w", pady=(0, 4))
+        _add_tooltip(below, "Unticked: every pass over the interferer's station. The CSV export has them all.")
         self.stats_interf_table = _table(
             interf_frame,
             ("Satellite", "Start (UTC)", "End", "Max El [deg]", "Min Sep. [deg]", "Max Degr. [dB]",
@@ -2935,6 +2948,8 @@ class LinkBudgetApp:
         self.stats_export_button.state(["disabled"])
         self.stats_pdf_button.state(["disabled"])
 
+    STATS_STATION_ROWS = 12
+
     def _refresh_statistics_stations(self) -> None:
         """Fill the station list of the Statistics tab, keeping the selection."""
 
@@ -2948,6 +2963,13 @@ class LinkBudgetApp:
             self.stats_station_list.insert(tk.END, name)
             if name in selected:
                 self.stats_station_list.selection_set(k)
+        # Every station in view: the list grows with the catalogue, with a scroll bar beyond 12.
+        count = len(calculations.GROUND_STATIONS)
+        self.stats_station_list.configure(height=max(3, min(count, self.STATS_STATION_ROWS)))
+        if count > self.STATS_STATION_ROWS:
+            self.stats_station_scroll.pack(side=tk.LEFT, fill=tk.Y)
+        else:
+            self.stats_station_scroll.pack_forget()
 
     def _statistics_signature(self):
         """What the statistics depend on, to tell when the results shown are out of date."""
@@ -3411,11 +3433,17 @@ class LinkBudgetApp:
                 or "No interferer: in Orbit & Passes → Interferer tick Active and enter its "
                    "station, Az, El and I0, then Compute Statistics.")
             return
+        required = (inputs.get("budget") or {}).get("required_margin", 0.0)
+        below = [p for p in log if p.min_margin_with_db < required]
+        shown = below if self.stats_interf_below_var.get() else log
         self.stats_interf_hint_var.set(
-            f"{len(log)} passes over {inputs['interference'][0]}, the most degraded first (click a heading to sort, "
-            "double-click a pass for its 3D Beam View). "
+            f"{len(below)} of {len(log)} passes over {inputs['interference'][0]} go below the required margin "
+            f"({required:g} dB) with the interferer"
+            + (", " + ("shown here" if self.stats_interf_below_var.get() else "all passes shown")
+               if log else "")
+            + ": the most degraded first (click a heading to sort, double-click a pass for its 3D Beam View). "
             "Usable: margin ≥ the required margin; 'without' adds back the C/N0 loss of the interference.")
-        ordered = sorted(log, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
+        ordered = sorted(shown, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
         self._interference_records = {}
         for i, p in enumerate(ordered):
             tags = ["evenrow" if i % 2 == 0 else "oddrow"]
