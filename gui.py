@@ -921,6 +921,10 @@ class _ContactTable(ttk.Frame):
 
 NO_PASS_SELECTED = "none (run Start/Refresh Analysis)"
 # Polarisation of an interferer against a circularly polarised downlink: (choice, loss dB; None: typed).
+GROUND_PATTERN_CHOICES = (
+    ("ITU-R S.465 mask (worst case)", "s465"),
+    ("Circular aperture (theoretical)", "aperture"),
+)
 INTERFERER_POLARISATIONS = (
     ("Linear (into circular: 3 dB)", 3.0),
     ("Same circular sense (0 dB)", 0.0),
@@ -4155,6 +4159,35 @@ class LinkBudgetApp:
             entry.bind("<Return>", lambda _e: self._interference_changed(), add="+")
             _add_tooltip(entry, tip)
             self.interference_entries[key] = entry
+        pattern = ttk.Frame(frame)
+        pattern.pack(fill=tk.X, pady=(4, 0))
+        ttk.Label(pattern, text="Ground antenna pattern").pack(side=tk.LEFT, padx=(0, 6))
+        self.ground_pattern_var = tk.StringVar(value=GROUND_PATTERN_CHOICES[0][0])
+        pattern_combo = ttk.Combobox(pattern, textvariable=self.ground_pattern_var, state="readonly", width=34,
+                                     values=[label for label, _model in GROUND_PATTERN_CHOICES])
+        pattern_combo.pack(side=tk.LEFT, padx=(0, 10))
+        pattern_combo.bind("<<ComboboxSelected>>", lambda _e: self._pattern_changed())
+        _add_tooltip(pattern_combo, "Ground antenna gain towards the interferer. ITU-R S.465: the regulatory "
+                                    "envelope of the side-lobe peaks (worst case). Circular aperture: the "
+                                    "theoretical pattern of a dish with a tapered illumination, with its main lobe, "
+                                    "nulls and side lobes; the far lobes of a real dish (spillover, blockage, "
+                                    "struts) are left out, hence the floor. Used by the DL budget and the 3D Beam "
+                                    "View.")
+        self.pattern_entries = {}
+        for key, label, default, tip in (
+            ("taper", "Edge taper [dB]", "10",
+             "Illumination at the rim of the dish, below the centre (typically 10–12 dB): more taper, lower "
+             "side lobes and a wider main lobe."),
+            ("floor", "Floor [dBi]", "-10",
+             "Gain not taken below (the far side lobes and spillover of a real dish)."),
+        ):
+            ttk.Label(pattern, text=label).pack(side=tk.LEFT, padx=(0, 4))
+            entry = ttk.Entry(pattern, width=6)
+            entry.insert(0, default)
+            entry.pack(side=tk.LEFT, padx=(0, 12))
+            entry.bind("<Return>", lambda _e: self._pattern_changed(), add="+")
+            _add_tooltip(entry, tip)
+            self.pattern_entries[key] = entry
         polarisation = ttk.Frame(frame)
         polarisation.pack(fill=tk.X, pady=(4, 0))
         ttk.Label(polarisation, text="Interferer polarisation").pack(side=tk.LEFT, padx=(0, 6))
@@ -4235,14 +4268,37 @@ class LinkBudgetApp:
         except ValueError:
             raise ValueError("Interference: I0, rejection, N0 and polarisation loss must be numbers.") from None
         main_only = self.interference_pol_main_var.get()
+        model, taper, floor = self._ground_pattern()
         _diameter, _freq, peak, _source = self._ground_antenna()
         self.interference_level_var.set(
-            f"Added to the DL budget: I0 at the receiver = {i0:g} dBm/Hz + S.465 gain towards the interferer "
-            f"(Gmax {peak:.1f} dBi) - {rejection:g} dB rejection"
+            f"Added to the DL budget: I0 at the receiver = {i0:g} dBm/Hz + ground antenna gain towards the "
+            f"interferer ({'circular aperture' if model == 'aperture' else 'S.465'}, Gmax {peak:.1f} dBi) - {rejection:g} dB rejection"
             + (f" - {pol:g} dB polarisation" + (" (main lobe only)" if main_only else "") if pol else "")
             + ", against "
             + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys, Tsys = Gmax - G/T."))
-        return link_core.Interference(az, el, i0, peak, rejection, n0, pol, main_only)
+        return link_core.Interference(az, el, i0, peak, rejection, n0, pol, main_only, model, taper, floor)
+
+    def _ground_pattern(self) -> tuple[str, float, float]:
+        """(model, edge taper dB, floor dBi) of the ground antenna pattern chosen in Interferer Check."""
+        model = dict(GROUND_PATTERN_CHOICES).get(self.ground_pattern_var.get(), "s465")
+        try:
+            taper = float(self.pattern_entries["taper"].get().strip() or 10.0)
+            floor = float(self.pattern_entries["floor"].get().strip() or -10.0)
+        except ValueError:
+            raise ValueError("Ground antenna pattern: the edge taper and the floor must be numbers.") from None
+        if not 0.0 <= taper <= 40.0:
+            raise ValueError("Ground antenna pattern: the edge taper must be between 0 and 40 dB.")
+        return model, taper, floor
+
+    def _pattern_changed(self) -> None:
+        """The ground antenna pattern changed: re-run the budget only when the interferer is in it."""
+        if self.interference_var.get():
+            self._interference_changed()
+        else:
+            try:
+                self._ground_pattern()
+            except ValueError as exc:
+                messagebox.showerror("Ground antenna pattern", str(exc))
 
     def _show_interferer_changed(self) -> None:
         self._draw_skyplot()
@@ -4370,16 +4426,29 @@ class LinkBudgetApp:
             separation = calculations.angular_separation_deg(el, az, interferer[1], interferer[0])
         name = self.gs_var.get()
         diameter, freq, peak_gain, peak_source = self._ground_antenna()
-        antenna = {"peak": peak_gain, "source": peak_source}
+        try:
+            model, taper, floor = self._ground_pattern()
+        except ValueError:
+            model, taper, floor = "s465", 10.0, -10.0
+        antenna = {"peak": peak_gain, "source": peak_source, "model": model}
 
-        def _main_edge() -> float:
-            return calculations.s465_main_lobe_edge_deg(antenna["peak"], diameter, freq)
+        def _main_edge(which=None) -> float:
+            return calculations.ground_pattern_main_lobe_edge_deg(antenna["peak"], diameter, freq,
+                                                                  which or antenna["model"], taper)
 
-        def _gain(angle):
-            return calculations.s465_gain_dbi(angle, antenna["peak"], diameter, freq)
+        def _gain(angle, which=None):
+            return calculations.ground_pattern_gain_dbi(angle, antenna["peak"], diameter, freq,
+                                                        which or antenna["model"], taper, floor)
+
+        def _model_name(which=None) -> str:
+            return "circular aperture" if (which or antenna["model"]) == "aperture" else "S.465"
 
         def _region(angle: float) -> str:
-            return "main lobe" if angle < _main_edge() else "side lobes" if angle < 48.0 else "back (-10 dBi)"
+            if angle < _main_edge():
+                return "main lobe"
+            if antenna["model"] == "aperture":
+                return "floor" if float(_gain(angle)) <= floor + 0.01 else "side lobes"
+            return "side lobes" if angle < 48.0 else "back (-10 dBi)"
 
         popup = tk.Toplevel(self.root)
         popup.title(f"3D Beam View – {getattr(self, '_analysed_owner', '') or 'satellite'} over {name}, pass {index + 1}")
@@ -4387,7 +4456,11 @@ class LinkBudgetApp:
         satellite_name = getattr(self, "_analysed_owner", "") or "satellite"
 
         def _header_text() -> str:
-            note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
+            if antenna["model"] == "aperture":
+                note = (f" Pattern: circular aperture, {taper:g} dB edge taper, floor {floor:g} dBi (theoretical; "
+                        "the far lobes of a real dish are higher).")
+            else:
+                note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
             return (f"{satellite_name} over {name}, pass {index + 1} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
                     f"antenna beam (half-angle {half_width:.2f}°). Gmax {antenna['peak']:.1f} dBi "
                     f"({antenna['source']}).{note}")
@@ -4402,7 +4475,7 @@ class LinkBudgetApp:
         gmax_entry.pack(side=tk.LEFT, padx=(6, 4))
         ttk.Button(gain_row, text="Apply", command=lambda: _apply_gmax()).pack(side=tk.LEFT)
         ttk.Label(gain_row, foreground="gray",
-                  text="  Enter to apply; kept for this station until the program is closed.").pack(side=tk.LEFT)
+                  text="  Enter to apply (kept for this station).").pack(side=tk.LEFT)
         fig = Figure(figsize=(11.5, 7.6))
         canvas = FigureCanvasTkAgg(fig, master=popup)
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
@@ -4476,17 +4549,24 @@ class LinkBudgetApp:
         def _draw_inset() -> None:
             inset.clear()
             edge = _main_edge()
-            inset.plot(curve_angles, _gain(curve_angles), color=PALETTE["text"], linewidth=1.0)
-            for (low, high), color in zip(((0.0, edge), (edge, 48.0), (48.0, 180.0)), region_colors):
+            other = "s465" if antenna["model"] == "aperture" else "aperture"
+            inset.plot(curve_angles, _gain(curve_angles, other), color=PALETTE["text_muted"], linewidth=0.9,
+                       linestyle=":", label=_model_name(other))
+            inset.plot(curve_angles, _gain(curve_angles), color=PALETTE["text"], linewidth=1.1,
+                       label=_model_name())
+            spans = ((0.0, edge), (edge, 48.0), (48.0, 180.0)) if antenna["model"] == "s465" else (
+                (0.0, edge), (edge, 180.0))
+            for (low, high), color in zip(spans, region_colors):
                 inset.axvspan(low, high, color=color, alpha=0.25, linewidth=0)
+            inset.legend(loc="upper right", fontsize=6.5, framealpha=0.9)
             inset.set_xscale("symlog", linthresh=10.0)
             inset.set_xlim(0.0, 180.0)
             inset.set_xticks([0, 2, 5, 10, 20, 48, 180])
             inset.set_xticklabels(["0", "2", "5", "10", "20", "48", "180"])
-            inset.set_ylim(-15.0, antenna["peak"] + 4.0)
+            inset.set_ylim(min(-15.0, floor - 5.0), antenna["peak"] + 4.0)
             inset.set_xlabel("Angle from the beam axis φ [°]", fontsize=8)
             inset.set_ylabel("G [dBi]", fontsize=8)
-            inset.set_title(f"Ground antenna gain (S.465)\nD {diameter:g} m, {freq:g} GHz, "
+            inset.set_title(f"Ground antenna gain ({'aperture' if antenna['model'] == 'aperture' else 'S.465'})\nD {diameter:g} m, {freq:g} GHz, "
                             f"Gmax {antenna['peak']:.1f} dBi", fontsize=8)
             inset.tick_params(labelsize=7)
             inset.grid(True, linewidth=0.4)
@@ -4517,6 +4597,21 @@ class LinkBudgetApp:
             _update()
 
         gmax_entry.bind("<Return>", _apply_gmax)
+        ttk.Label(gain_row, text="Pattern").pack(side=tk.LEFT, padx=(24, 6))
+        pattern_choice = ttk.Combobox(gain_row, state="readonly", width=32,
+                                      values=[label for label, _m in GROUND_PATTERN_CHOICES])
+        pattern_choice.set(next(label for label, m in GROUND_PATTERN_CHOICES if m == antenna["model"]))
+        pattern_choice.pack(side=tk.LEFT)
+
+        def _pattern_chosen(_event=None) -> None:
+            antenna["model"] = dict(GROUND_PATTERN_CHOICES)[pattern_choice.get()]
+            self.ground_pattern_var.set(pattern_choice.get())  # the same choice in Interferer Check
+            header.config(text=_header_text())
+            _draw_inset()
+            _update()
+            self._pattern_changed()
+
+        pattern_choice.bind("<<ComboboxSelected>>", _pattern_chosen)
         _draw_inset()
 
         def _update(_value=None):
@@ -4533,7 +4628,7 @@ class LinkBudgetApp:
             if separation is not None:
                 gain = float(_gain(separation[k]))
                 text += (f" · {separation[k]:.1f}° from the interferer" + ("  ✗ IN THE BEAM ZONE" if hit else "")
-                         + f"\nGround antenna gain towards it (S.465): {gain:.1f} dBi ({_region(separation[k])}, "
+                         + f"\nGround antenna gain towards it ({_model_name()}): {gain:.1f} dBi ({_region(separation[k])}, "
                            f"{gain - antenna['peak']:.1f} dB from the peak)")
                 marks["line"].set_xdata([separation[k], separation[k]])
                 marks["dot"].set_data([separation[k]], [gain])

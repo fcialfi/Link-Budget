@@ -132,6 +132,24 @@ class Interference:
     # lobe (in the side lobes the polarisation of a dish is not controlled).
     polarisation_loss_db: float = 0.0
     polarisation_main_lobe_only: bool = False
+    # Ground antenna pattern: "s465" (ITU-R S.465 mask) or "aperture" (theoretical circular aperture
+    # with this edge taper, not below the floor); see calculations.ground_pattern_gain_dbi.
+    pattern_model: str = "s465"
+    edge_taper_db: float = 10.0
+    floor_dbi: float = -10.0
+
+    def gain_dbi(self, off_axis_deg, diameter_m: float, freq_ghz: float):
+        return calculations.ground_pattern_gain_dbi(off_axis_deg, self.peak_gain_dbi, diameter_m, freq_ghz,
+                                                    self.pattern_model, self.edge_taper_db, self.floor_dbi)
+
+    def main_lobe_edge_deg(self, diameter_m: float, freq_ghz: float) -> float:
+        return calculations.ground_pattern_main_lobe_edge_deg(self.peak_gain_dbi, diameter_m, freq_ghz,
+                                                              self.pattern_model, self.edge_taper_db)
+
+    def pattern_label(self) -> str:
+        if self.pattern_model == "aperture":
+            return f"circular aperture, {self.edge_taper_db:g} dB edge taper, floor {self.floor_dbi:g} dBi"
+        return "ITU-R S.465"
 
 
 def interference_degradation_db(i0_rx_dbm_hz, tsys_k) -> np.ndarray:
@@ -360,7 +378,7 @@ class PassAnalysis:
         if it is not None:
             text += (
                 f"\nInterferer Az {it.az_deg:g}°, El {it.el_deg:g}°: I0 {it.i0_dbm_hz:g} dBm/Hz at 0 dBi"
-                f"\n  + S.465 gain (Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection"
+                f"\n  + gain ({it.pattern_label()}, Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection"
                 + (f" - {it.polarisation_loss_db:g} dB polarisation"
                    + (" (main lobe)" if it.polarisation_main_lobe_only else "") if it.polarisation_loss_db else "")
                 + ", "
@@ -445,10 +463,10 @@ class PassAnalysis:
             elevation = np.asarray(altitudes, dtype=float)
             separation = calculations.angular_separation_deg(elevation, np.asarray(azimuth, dtype=float),
                                                              it.el_deg, it.az_deg)
-            gain = calculations.s465_gain_dbi(separation, it.peak_gain_dbi, st.d_gs, link.freq_ghz)
+            gain = it.gain_dbi(separation, st.d_gs, link.freq_ghz)
             polarisation = np.full_like(separation, it.polarisation_loss_db)
             if it.polarisation_main_lobe_only:
-                edge = calculations.s465_main_lobe_edge_deg(it.peak_gain_dbi, st.d_gs, link.freq_ghz)
+                edge = it.main_lobe_edge_deg(st.d_gs, link.freq_ghz)
                 polarisation = np.where(separation < edge, polarisation, 0.0)
             i0_rx = it.i0_dbm_hz + gain - it.rejection_db - polarisation
             if it.n0_dbm_hz is not None:
