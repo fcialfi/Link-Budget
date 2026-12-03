@@ -84,6 +84,43 @@ def _asset_path(name: str) -> str | None:
 WORLD_LAND_FILE = "world_land.json"  # Natural Earth 1:110m land polygons (public domain)
 
 
+def _world_rings() -> list | None:
+    """Land polygons of assets/world_land.json as lists of [lon, lat], or None when missing or unreadable."""
+
+    path = _asset_path(WORLD_LAND_FILE)
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)["rings"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+_LAND_GRIDS: dict = {}
+
+
+def _land_grid(step_deg: float = 2.0):
+    """(lon edges, lat edges, land) in degrees: True where the cell centre is on land; None without the map."""
+
+    if step_deg in _LAND_GRIDS:
+        return _LAND_GRIDS[step_deg]
+    rings = _world_rings()
+    if rings is None:
+        return None
+    from matplotlib.path import Path
+
+    lon_edges = np.arange(-180.0, 180.0 + step_deg / 2, step_deg)
+    lat_edges = np.arange(-90.0, 90.0 + step_deg / 2, step_deg)
+    lon_c, lat_c = np.meshgrid((lon_edges[:-1] + lon_edges[1:]) / 2, (lat_edges[:-1] + lat_edges[1:]) / 2)
+    points = np.column_stack([lon_c.ravel(), lat_c.ravel()])
+    land = np.zeros(len(points), dtype=bool)
+    for ring in rings:
+        land |= Path(ring).contains_points(points)
+    _LAND_GRIDS[step_deg] = (lon_edges, lat_edges, land.reshape(lon_c.shape))
+    return _LAND_GRIDS[step_deg]
+
+
 def _draw_world_map(ax) -> None:
     """Land masses of assets/world_land.json as the background of a longitude/latitude plot.
 
@@ -91,13 +128,8 @@ def _draw_world_map(ax) -> None:
     its plain background.
     """
 
-    path = _asset_path(WORLD_LAND_FILE)
-    if path is None:
-        return
-    try:
-        with open(path, encoding="utf-8") as handle:
-            rings = json.load(handle)["rings"]
-    except (OSError, ValueError, KeyError):
+    rings = _world_rings()
+    if rings is None:
         return
     ax.set_facecolor("#DCEBF5")  # sea
     for ring in rings:
@@ -247,6 +279,7 @@ from datetime import datetime, timedelta, timezone
 _splash_tick(_SPLASH_ROOT, _SPLASH_PROGRESS)
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+import matplotlib.colors as mcolors
 from matplotlib.dates import MinuteLocator
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
@@ -2415,32 +2448,114 @@ class LinkBudgetApp:
         canvas = FigureCanvasTkAgg(fig, master=popup)
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         ax = fig.add_axes([0.0, 0.08, 1.0, 0.85], projection="3d")
-        u_grid, v_grid = np.mgrid[0:2 * np.pi:36j, 0:np.pi:18j]
-        ax.plot_wireframe(radius * np.cos(u_grid) * np.sin(v_grid), radius * np.sin(u_grid) * np.sin(v_grid),
-                          radius * np.cos(v_grid), color="#9AA5B1", linewidth=0.3)
+        # Drawing order by hand: what is behind the Earth first (hidden by it, visible beyond the limb), then the
+        # Earth, then what is in front. Matplotlib's own depth sorting puts the whole Earth over the orbits.
+        ax.computed_zorder = False
+        BEHIND, EARTH, FRONT = 1, 2, 3
+
+        # The Earth: land and sea on a sphere turned into the inertial frame with the same Earth rotation
+        # (ITRS to GCRS) skyfield gives the stations and the satellites.
+        from skyfield.framelib import itrs
+
+        grid = _land_grid(2.0)
+        to_inertial = np.moveaxis(itrs.rotation_at(times), -1, 0).transpose(0, 2, 1)  # (time, 3, 3), GCRS = R ITRS
+        earth = {"surface": None}
+        if grid is not None:
+            lon_edges, lat_edges, land = grid
+            lon_e, lat_e = np.meshgrid(np.radians(lon_edges), np.radians(lat_edges))
+            earth_colors = np.empty(land.shape + (4,))
+            earth_colors[...] = mcolors.to_rgba("#A9CBE6")  # sea
+            earth_colors[land] = mcolors.to_rgba("#D6C795")  # land
+            light = np.array([0.3, -0.5, 0.8]) / np.linalg.norm([0.3, -0.5, 0.8])  # soft light from above
+
+        def _draw_earth(k: int) -> None:
+            if earth["surface"] is not None:
+                earth["surface"].remove()
+            if grid is None:
+                u_grid, v_grid = np.mgrid[0:2 * np.pi:36j, 0:np.pi:18j]
+                earth["surface"] = ax.plot_wireframe(
+                    radius * np.cos(u_grid) * np.sin(v_grid), radius * np.sin(u_grid) * np.sin(v_grid),
+                    radius * np.cos(v_grid), color="#9AA5B1", linewidth=0.3, zorder=EARTH)
+                return
+            fixed = np.stack([np.cos(lat_e) * np.cos(lon_e), np.cos(lat_e) * np.sin(lon_e), np.sin(lat_e)])
+            unit = np.einsum("ij,jab->iab", to_inertial[k], fixed)
+            centres = (unit[:, :-1, :-1] + unit[:, 1:, 1:]) / 2
+            normal = centres / np.linalg.norm(centres, axis=0)
+            brightness = 0.75 + 0.25 * np.clip(np.einsum("i,iab->ab", light, normal), 0.0, 1.0)
+            shaded = earth_colors.copy()
+            shaded[..., :3] *= brightness[..., None]
+            earth["surface"] = ax.plot_surface(
+                *(radius * unit), facecolors=shaded, rstride=1, cstride=1, linewidth=0,
+                antialiased=False, shade=False, zorder=EARTH)
+
+        _draw_earth(0)
+        # Each orbit as two lines, the part behind the Earth (seen from the viewpoint) and the part in front.
+        orbit_lines = []
         markers, labels = [], []
         for name, color, pos in tracks:
-            ax.plot(pos[0], pos[1], pos[2], color=color, linewidth=1.0)
-            markers.append(ax.plot([pos[0, 0]], [pos[1, 0]], [pos[2, 0]], "o", color=color, markersize=7)[0])
-            labels.append(ax.text(pos[0, 0], pos[1, 0], pos[2, 0], "  " + name.split(" ", 1)[-1], fontsize=7))
+            back = ax.plot(pos[0], pos[1], pos[2], color=color, linewidth=1.0, alpha=0.55, zorder=BEHIND)[0]
+            front = ax.plot(pos[0], pos[1], pos[2], color=color, linewidth=1.4, zorder=FRONT)[0]
+            orbit_lines.append((back, front, pos))
+            markers.append(ax.plot([pos[0, 0]], [pos[1, 0]], [pos[2, 0]], "o", color=color, markersize=7,
+                                   markeredgecolor="white", markeredgewidth=0.8, zorder=FRONT)[0])
+            labels.append(ax.text(pos[0, 0], pos[1, 0], pos[2, 0], "  " + name.split(" ", 1)[-1], fontsize=7,
+                                  zorder=FRONT))
         station_marks = []
         for gs, pos in stations:
             station_marks.append((
-                ax.plot([pos[0, 0]], [pos[1, 0]], [pos[2, 0]], "^", color="black", markersize=5)[0],
-                ax.text(pos[0, 0], pos[1, 0], pos[2, 0], " " + gs, fontsize=6),
+                ax.plot([pos[0, 0]], [pos[1, 0]], [pos[2, 0]], "^", color="black", markersize=5, zorder=FRONT)[0],
+                ax.text(pos[0, 0], pos[1, 0], pos[2, 0], " " + gs, fontsize=6, zorder=FRONT),
                 pos,
             ))
         limit = radius + float(orbit["altitude_km"]) + 500
         for setter in (ax.set_xlim, ax.set_ylim, ax.set_zlim):
             setter(-limit, limit)
-        ax.set_box_aspect((1, 1, 1))
+        ax.set_box_aspect((1, 1, 1), zoom=1.3)
         ax.set_axis_off()
         title = ax.set_title(f"{epoch:%Y-%m-%d} 00:00 UTC", fontsize=9)
         slider_ax = fig.add_axes([0.15, 0.03, 0.7, 0.03])
         slider = Slider(slider_ax, "min", 0, minutes[-1], valinit=0, valstep=1)
+        state = {"k": 0, "view": None}
+
+        def _toward_viewer() -> np.ndarray:
+            elev, azim = np.radians(ax.elev), np.radians(ax.azim)
+            return np.array([np.cos(elev) * np.cos(azim), np.cos(elev) * np.sin(azim), np.sin(elev)])
+
+        def _place(artist, label, point, eye) -> None:
+            """Draw a satellite or station under the Earth when it is behind it, over it when in front."""
+            front = float(point @ eye) >= 0.0
+            for item in (artist, label):
+                item.set_zorder(FRONT if front else BEHIND)
+            artist.set_alpha(1.0 if front else 0.55)
+            label.set_alpha(1.0 if front else 0.4)
+
+        def _layer() -> None:
+            """Split the orbits into the part behind and the part in front of the Earth, for the current view."""
+            eye = _toward_viewer()
+            state["view"] = (ax.elev, ax.azim)
+            k = state["k"]
+            for back, front, pos in orbit_lines:
+                ahead = pos.T @ eye >= 0.0
+                # One point of overlap at each switch so the two lines join.
+                edge = ahead | np.r_[ahead[1:], False] | np.r_[False, ahead[:-1]]
+                front_pos = np.where(edge, pos, np.nan)
+                back_pos = np.where(~ahead | ~np.r_[ahead[1:], True] | ~np.r_[True, ahead[:-1]], pos, np.nan)
+                front.set_data_3d(*front_pos)
+                back.set_data_3d(*back_pos)
+            for marker, label, (_name, _color, pos) in zip(markers, labels, tracks):
+                _place(marker, label, pos[:, k], eye)
+            for marker, label, pos in station_marks:
+                _place(marker, label, pos[:, k], eye)
+
+        def _on_draw(_event) -> None:
+            # Rotating the view with the mouse: layer again once the view has changed.
+            if state["view"] != (ax.elev, ax.azim):
+                _layer()
+                fig.canvas.draw_idle()
 
         def _update(value):
             k = int(value)
+            state["k"] = k
             for marker, label, (_name, _color, pos) in zip(markers, labels, tracks):
                 marker.set_data_3d([pos[0, k]], [pos[1, k]], [pos[2, k]])
                 label.set_position_3d((pos[0, k], pos[1, k], pos[2, k]))
@@ -2448,9 +2563,13 @@ class LinkBudgetApp:
                 marker.set_data_3d([pos[0, k]], [pos[1, k]], [pos[2, k]])
                 label.set_position_3d((pos[0, k], pos[1, k], pos[2, k]))
             title.set_text(f"{epoch + timedelta(minutes=k):%Y-%m-%d %H:%M} UTC")
+            _draw_earth(k)
+            _layer()
             fig.canvas.draw_idle()
 
         slider.on_changed(_update)
+        fig.canvas.mpl_connect("draw_event", _on_draw)
+        _layer()
         canvas.draw()
         popup._keep = (fig, slider)  # the slider must stay referenced to keep working
 
