@@ -1283,3 +1283,18 @@ def test_interferer_approach_far_pass_does_not_cross():
     az = np.arange(0.0, 91.0, 1.0)
     approach = calculations.interferer_approach(az, np.full_like(az, 60.0), 270.0, 5.0, 3.0)
     assert not approach.crosses and approach.entry is None
+
+
+def test_resample_pass_crosses_north_the_short_way():
+    az, el, position = calculations.resample_pass([350.0, 10.0], [20.0, 30.0], samples_per_step=4)
+    assert np.allclose(az, [350.0, 355.0, 0.0, 5.0, 10.0])
+    assert np.allclose(el, [20.0, 22.5, 25.0, 27.5, 30.0])
+    assert np.allclose(position, [0.0, 0.25, 0.5, 0.75, 1.0])
+
+
+def test_enu_unit_vector():
+    v = calculations.enu_unit_vector([0.0, 90.0, 0.0], [0.0, 0.0, 90.0])
+    assert np.allclose(v[:, 0], [0.0, 1.0, 0.0])  # North
+    assert np.allclose(v[:, 1], [1.0, 0.0, 0.0])  # East
+    assert np.allclose(v[:, 2], [0.0, 0.0, 1.0], atol=1e-12)  # zenith
+    assert np.allclose(np.linalg.norm(v, axis=0), 1.0)
