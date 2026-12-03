@@ -571,6 +571,21 @@ def utc_midnight(date) -> datetime:
     return datetime(date.year, date.month, date.day, tzinfo=timezone.utc)
 
 
+def orbit_epoch(orbit: Optional[dict], default) -> datetime:
+    """Epoch (00:00 UTC) of the synthetic TLEs of a custom orbit: its ``epoch`` (YYYY-MM-DD), else ``default``.
+
+    Every analysis of the orbit propagates from this one epoch, so that a day gives the same passes in the pass
+    analysis and in the statistics, and the passes move from one day to the next as the orbit does.
+    """
+    text = str((orbit or {}).get("epoch") or "").strip()
+    if text:
+        try:
+            return utc_midnight(datetime.strptime(text, "%Y-%m-%d"))
+        except ValueError:
+            raise ValueError(f"orbit epoch '{text}': use YYYY-MM-DD") from None
+    return utc_midnight(default)
+
+
 def _number(payload: dict, key: str, default=None):
     value = payload.get(key, default)
     return default if value in (None, "") else float(value)

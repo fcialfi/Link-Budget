@@ -64,7 +64,7 @@ def _mission(name: str, day: date, plane: str | None, download: bool = False, sa
         tle = tle_source.synthetic_tle(
             float(orbit.get("altitude_km") or 628.0),
             tle_source.ltan_hours(plane),
-            link_core.utc_midnight(day),
+            link_core.orbit_epoch(orbit, day),  # the orbit epoch, else the day analysed
             orbit.get("inclination_deg"),
             name=sat.name.upper(),
             eccentricity=float(orbit.get("eccentricity") or 0.0),
@@ -178,7 +178,7 @@ def cmd_statistics(args) -> None:
         orbit = (params or {}).get("orbit")
         if not _sat.custom_orbit or not orbit:
             raise SystemExit("--constellation needs a custom-orbit mission (e.g. EPS-Sterna).")
-        satellites = link_core.constellation_tles(orbit, link_core.utc_midnight(start), _sat.name)
+        satellites = link_core.constellation_tles(orbit, link_core.orbit_epoch(orbit, start), _sat.name)
     analyses = {
         name: [link_core.PassAnalysis(lines, st, link, _min_elevation(args, params)) for st in stations]
         for name, lines in satellites

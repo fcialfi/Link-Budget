@@ -1327,6 +1327,7 @@ class LinkBudgetApp:
             self.orbit_ecc_var.set(_format_optional(orbit.get("eccentricity"), "0"))
             self.orbit_argp_var.set(_format_optional(orbit.get("arg_perigee_deg"), "0"))
             self.orbit_inc_var.set(_format_optional(orbit.get("inclination_deg"), ""))
+            self.orbit_epoch_var.set(str(orbit.get("epoch") or ""))
             self.orbit_spp_var.set(_format_optional(orbit.get("satellites_per_plane"), "1"))
             self.orbit_phasing_var.set(_format_optional(orbit.get("phasing_deg"), "0"))
             planes = orbit.get("ltan") or ["22:20"]
@@ -1509,20 +1510,26 @@ class LinkBudgetApp:
         if inputs is not None and not inputs.get("constellation"):
             self._clear_statistics("Satellite analysed changed: press Compute Statistics.")
 
+    def _orbit_epoch(self) -> datetime:
+        """Epoch of the synthetic TLEs of the custom orbit: the Epoch field, else the Statistics start date
+        (else the analysed date, else today). ValueError when the Epoch field is not a date."""
+        default = None
+        for text in (getattr(self, "stats_start_var", None) and self.stats_start_var.get(), self.date_entry.get()):
+            try:
+                default = datetime.strptime((text or "").strip(), "%Y-%m-%d").date()
+                break
+            except ValueError:
+                continue
+        if default is None:
+            default = datetime.now(timezone.utc).date()
+        return link_core.orbit_epoch({"epoch": self.orbit_epoch_var.get()}, default)
+
     def generate_custom_tle(self, show_errors: bool = True) -> bool:
-        """Build the synthetic TLE of the custom orbit, with epoch at the analysed date."""
+        """Build the synthetic TLE of the custom orbit, at the orbit epoch (the same for every day analysed)."""
 
         try:
             orbit = self._custom_orbit()
-            try:
-                day = datetime.strptime(self.date_entry.get().strip(), "%Y-%m-%d")
-            except ValueError:
-                day = datetime.now(timezone.utc)
-            # A pass loaded from the statistics: their epoch (start date), so that the passes are the same.
-            override = getattr(self, "_tle_epoch_override", None)
-            if override and override[0] == self.date_entry.get().strip():
-                day = override[1]
-            when = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+            when = self._orbit_epoch()
             name = self.current_sat.name if self.current_sat else "CUSTOM ORBIT"
             # The same catalogue number as in the constellation (Show Constellation, Statistics).
             members = [f"{plane} #{number}" for plane, number, _arg in self._orbit_members()]
@@ -1583,6 +1590,7 @@ class LinkBudgetApp:
             "satellites_per_plane": per_plane,
             "phasing_deg": phasing,
             "extra_satellites": self._orbit_extras(),
+            "epoch": self.orbit_epoch_var.get().strip() or None,
         }
 
     def load_tle_from_file(self):
@@ -2402,12 +2410,13 @@ class LinkBudgetApp:
             return
         try:
             orbit = self._custom_orbit_for_file()
+            orbit_epoch = self._orbit_epoch()
             try:
                 day = datetime.strptime(self.date_entry.get().strip(), "%Y-%m-%d")
             except ValueError:
                 day = datetime.now(timezone.utc)
-            epoch = link_core.utc_midnight(day.date())
-            satellites = link_core.constellation_tles(orbit, epoch, self.current_sat.name)
+            epoch = link_core.utc_midnight(day.date())  # the day shown
+            satellites = link_core.constellation_tles(orbit, orbit_epoch, self.current_sat.name)
         except ValueError as exc:
             messagebox.showerror("Constellation", f"Invalid orbit: {exc}")
             return
@@ -2421,7 +2430,8 @@ class LinkBudgetApp:
                 f"{len(satellites)} satellites: {len(orbit['ltan'])} plane(s) × {orbit['satellites_per_plane']} "
                 f"satellite(s), phasing {orbit['phasing_deg']:g}°"
                 + (f", extra {', '.join(orbit['extra_satellites'])}" if orbit.get("extra_satellites") else "")
-                + f"; altitude {orbit['altitude_km']:g} km, epoch {epoch:%Y-%m-%d} 00:00 UTC. "
+                + f"; altitude {orbit['altitude_km']:g} km, orbit epoch {orbit_epoch:%Y-%m-%d} 00:00 UTC (table: "
+                f"RAAN and argument of latitude at the epoch), shown on {epoch:%Y-%m-%d}. "
                 "Change the planes, Sats/plane, Phasing and Extra sats in the Constellation row and save with "
                 "Mission Parameters (or Save in Static Link Budget); Statistics → Whole constellation uses all "
                 "these satellites."
@@ -3061,7 +3071,7 @@ class LinkBudgetApp:
         if self.current_sat is not None and self.current_sat.custom_orbit:
             # The statistics build their own TLE from the orbit (at their start date), not the one shown.
             orbit = tuple(var.get().strip() for var in (self.orbit_alt_var, self.orbit_ecc_var, self.orbit_argp_var,
-                                                        self.orbit_inc_var))
+                                                        self.orbit_inc_var, self.orbit_epoch_var))
             try:
                 orbit += (tuple(self._orbit_members()),)
             except ValueError:
@@ -3101,14 +3111,16 @@ class LinkBudgetApp:
         if not names:
             raise ValueError("Select at least one ground station.")
         if self.current_sat is not None and self.current_sat.custom_orbit:
+            # The satellite analysed (plane, position in it) at the orbit epoch, as in Orbit & Passes.
             orbit = self._custom_orbit()
             tle = tle_source.synthetic_tle(
                 orbit["altitude_km"],
                 orbit["ltan_h"],
-                link_core.utc_midnight(start),
+                self._orbit_epoch(),
                 orbit["inclination_deg"],
                 eccentricity=orbit["eccentricity"],
                 arg_perigee_deg=orbit["arg_perigee_deg"],
+                arg_latitude_deg=orbit["arg_latitude_deg"],
             )
             tle1, tle2 = tle.line1, tle.line2
         else:
@@ -3129,7 +3141,7 @@ class LinkBudgetApp:
         if self.current_sat is not None and self.current_sat.custom_orbit and self.stats_constellation_var.get():
             orbit_file = self._custom_orbit_for_file()
             if orbit_file is not None:
-                sats = link_core.constellation_tles(orbit_file, link_core.utc_midnight(start), self.current_sat.name)
+                sats = link_core.constellation_tles(orbit_file, self._orbit_epoch(), self.current_sat.name)
                 if len(sats) > 1:
                     constellation = sats
         inputs = {
@@ -3504,7 +3516,7 @@ class LinkBudgetApp:
         record = records[selection[0]]
         step_s = float(inputs.get("step_s") or link_core.STEP_S)
         index = self._load_pass(record.satellite, record.station,
-                                record.start + (record.end - record.start) / 2, inputs.get("start"))
+                                record.start + (record.end - record.start) / 2)
         if index is not None:
             self._show_in_tab("Downlink", self.downlink_pass_row)
             self.show_beam_3d()
@@ -3516,12 +3528,10 @@ class LinkBudgetApp:
                              "Elevation (°)": record.elevation_deg})
         self.show_beam_3d(seen, step_s, f"{record.start:%Y-%m-%d}", record.satellite)
 
-    def _load_pass(self, satellite: str, station: str, when, epoch=None) -> Optional[int]:
+    def _load_pass(self, satellite: str, station: str, when) -> Optional[int]:
         """Analyse ``station`` on the day of ``when`` for ``satellite`` and select the pass in view at ``when``.
 
-        ``satellite`` may name a member of the constellation ("<name> 15:30 #1"). ``epoch``: the date of the
-        epoch of the synthetic TLE the pass comes from (the statistics start date), kept for that day.
-        Returns the index of the pass selected, or None when the analysis has no pass at that time.
+        ``satellite`` may name a member of the constellation ("<name> 15:30 #1"). Returns the index of the pass selected, or None when the analysis has no pass at that time.
         """
         match = re.search(r"(\d{1,2}:\d{2}) #(\d+)$", satellite or "")
         if match and self.current_sat is not None and self.current_sat.custom_orbit:
@@ -3533,7 +3543,6 @@ class LinkBudgetApp:
         self.gs_var.set(station)
         self.date_entry.delete(0, tk.END)
         self.date_entry.insert(0, f"{when:%Y-%m-%d}")
-        self._tle_epoch_override = (f"{when:%Y-%m-%d}", epoch) if epoch is not None else None
         self.run_analysis()
         moment = pd.Timestamp(when)
         for k, (start, end, _direction) in enumerate(getattr(self, "contact_windows", None) or []):
@@ -8758,6 +8767,7 @@ class LinkBudgetApp:
         self.orbit_argp_var = tk.StringVar(value="0")
         self.orbit_ltan_var = tk.StringVar(value="22:20")
         self.orbit_inc_var = tk.StringVar(value="")
+        self.orbit_epoch_var = tk.StringVar(value="")
         self.orbit_spp_var = tk.StringVar(value="1")
         self.orbit_phasing_var = tk.StringVar(value="0")
         self.orbit_planes_var = tk.StringVar(value="22:20")
@@ -8783,6 +8793,12 @@ class LinkBudgetApp:
         _orbit_field(line1, "ω (°)", self.orbit_argp_var, 5, "Mean argument of perigee (90° for a frozen orbit).")
         _orbit_field(line1, "Inclination (°)", self.orbit_inc_var, 7,
                      "Empty: sun-synchronous orbit, inclination computed from the altitude.")
+        epoch_entry = _orbit_field(
+            line1, "Epoch", self.orbit_epoch_var, 11,
+            "Date (YYYY-MM-DD, 00:00 UTC) at which the satellites are at their planes' positions; every day "
+            "analysed, the statistics and Show Constellation propagate the orbit from it, so the passes agree "
+            "everywhere and move from day to day. Empty: the start date of the Statistics tab.")
+        epoch_entry.bind("<FocusOut>", lambda _e: self.generate_custom_tle(show_errors=False), add="+")
         ttk.Button(line1, text="Generate TLE", command=self.generate_custom_tle).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(line1, text="Show Constellation", command=self.show_constellation).pack(side=tk.LEFT, padx=(6, 0))
 

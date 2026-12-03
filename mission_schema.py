@@ -20,6 +20,9 @@ SCHEMA: list[tuple[str, tuple[str, ...], str, str, str, str]] = [
     ("Orbit", ("orbit", "satellites_per_plane"), "Satellites per plane", "", "int", "Evenly spaced in the plane."),
     ("Orbit", ("orbit", "phasing_deg"), "Phasing between planes", "deg", "float",
      "Shift of the argument of latitude from one plane to the next."),
+    ("Orbit", ("orbit", "epoch"), "Epoch", "YYYY-MM-DD", "str",
+     "00:00 UTC of this day: the satellites at their planes' positions; every analysis propagates from it. "
+     "Empty: the Statistics start date."),
     ("Orbit", ("orbit", "extra_satellites"), "Extra satellites", "LTAN@deg", "list",
      "Single satellites added to the regular ones, e.g. 19:30@120 (plane, argument of latitude at epoch)."),
     ("Downlink", ("frequency_ghz",), "Frequency", "GHz", "float", "Downlink carrier frequency."),
