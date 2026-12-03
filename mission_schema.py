@@ -68,6 +68,23 @@ SCHEMA: list[tuple[str, tuple[str, ...], str, str, str, str]] = [
     ("Statistics", ("latency_requirement", "minutes"), "Latency requirement", "min", "float", ""),
     ("Statistics", ("latency_requirement", "percent"), "Latency requirement, share", "%", "float", ""),
     ("Statistics", ("statistics_stations",), "Ground stations", "", "list", "Network of the statistics."),
+    ("Statistics", ("statistics_days",), "Days", "", "int", "Period of the statistics, e.g. the revisit time."),
+    ("Interferer", ("interferer", "active"), "Active", "", "bool", "Interferer used when the mission is loaded."),
+    ("Interferer", ("interferer", "station"), "Station", "", "str", "Ground station that sees the interferer."),
+    ("Interferer", ("interferer", "azimuth_deg"), "Azimuth", "deg", "float", "From the station, from North clockwise."),
+    ("Interferer", ("interferer", "elevation_deg"), "Elevation", "deg", "float", "From the station, 0–90."),
+    ("Interferer", ("interferer", "within_deg"), "Within", "deg", "float", "Sky plot ring; empty: HPBW/2."),
+    ("Interferer", ("interferer", "i0_dbm_hz"), "I0 at the antenna", "dBm/Hz", "float",
+     "Interference density at the antenna (0 dBi); empty: shown only, not in the budget."),
+    ("Interferer", ("interferer", "rejection_db"), "Rejection", "dB", "float", "e.g. a filter before the receiver."),
+    ("Interferer", ("interferer", "n0_dbm_hz"), "N0", "dBm/Hz", "float", "Empty: k·Tsys of the station."),
+    ("Interferer", ("interferer", "gmax_dbi"), "Ground antenna Gmax", "dBi", "float", "Empty: station catalogue."),
+    ("Interferer", ("interferer", "pattern"), "Ground antenna pattern", "", "str", "s465 or aperture."),
+    ("Interferer", ("interferer", "edge_taper_db"), "Edge taper", "dB", "float", "Circular aperture pattern."),
+    ("Interferer", ("interferer", "floor_dbi"), "Floor", "dBi", "float", "Circular aperture pattern."),
+    ("Interferer", ("interferer", "polarisation_loss_db"), "Polarisation loss", "dB", "float", "0: unknown source."),
+    ("Interferer", ("interferer", "polarisation_main_lobe_only"), "Polarisation loss in the main lobe only", "",
+     "bool", ""),
 ]
 
 # Sections whose scalar values are listed with their keys (the static link budgets).
