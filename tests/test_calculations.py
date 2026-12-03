@@ -1350,3 +1350,23 @@ def test_s465_gain_envelope():
     near = calculations.s465_gain_dbi([edge - 1e-6, edge + 1e-6], peak, 3.0, 1.707)
     assert near[0] == pytest.approx(near[1], abs=1e-3)
     assert np.all(calculations.s465_gain_dbi(np.linspace(0, 180, 1801), peak, 3.0, 1.707) <= peak + 1e-9)
+
+
+def test_aperture_pattern_shape():
+    # 3 m at 1.707 GHz (D/λ = 17.1), 10 dB edge taper: HPBW about 3.8°, first null about 4.8°, first side
+    # lobe about 22 dB under the peak; the floor holds far off axis and behind the dish.
+    angles = np.linspace(0.0, 30.0, 30001)
+    gain = calculations.aperture_gain_dbi(angles, 32.0, 3.0, 1.707, 10.0, -60.0)
+    assert gain[0] == pytest.approx(32.0)
+    half_width = angles[np.argmax(gain < 29.0)]
+    assert 1.7 < half_width < 2.1
+    null = calculations.aperture_first_null_deg(3.0, 1.707, 10.0)
+    assert 4.5 < null < 5.1
+    beyond = angles > null
+    first_lobe = gain[beyond][: np.argmax(np.diff(gain[beyond]) < 0) + 1].max()
+    assert 32.0 - first_lobe == pytest.approx(22.3, abs=1.0)
+    # Less taper, narrower beam: uniform illumination has its first null at 1.22 λ/D.
+    uniform = calculations.aperture_first_null_deg(3.0, 1.707, 0.0)
+    assert uniform == pytest.approx(np.degrees(np.arcsin(1.2197 * 0.299792458 / 1.707 / 3.0)), abs=0.02)
+    assert calculations.aperture_gain_dbi(120.0, 32.0, 3.0, 1.707, 10.0, -10.0) == -10.0
+    assert calculations.ground_pattern_gain_dbi(20.0, 32.0, 3.0, 1.707, "s465") == pytest.approx(-0.53, abs=0.01)

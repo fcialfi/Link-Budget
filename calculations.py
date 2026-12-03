@@ -847,6 +847,72 @@ def s465_main_lobe_edge_deg(peak_gain_dbi: float, diameter_m: float, freq_ghz: f
     return float(grid[above[-1]]) if above.size else float(phi_min)
 
 
+def _lambda_function(p: int, u: np.ndarray) -> np.ndarray:
+    """Λ_p(u) = p! (2/u)^p J_p(u), equal to 1 at u = 0 (circular aperture patterns)."""
+    from math import factorial
+
+    from scipy.special import jv
+
+    u = np.asarray(u, dtype=float)
+    small = np.abs(u) < 1e-9
+    safe = np.where(small, 1.0, u)
+    return np.where(small, 1.0, factorial(p) * (2.0 / safe) ** p * jv(p, safe))
+
+
+def aperture_gain_dbi(
+    off_axis_deg,
+    peak_gain_dbi: float,
+    diameter_m: float,
+    freq_ghz: float,
+    edge_taper_db: float = 10.0,
+    floor_dbi: float = -10.0,
+) -> np.ndarray:
+    """Gain (dBi) of a circular aperture with a parabolic-on-pedestal illumination.
+
+    The aperture field is C + (1 - C)(1 - r²), with C = 10^(-edge_taper/20) the field at the rim, as a
+    feed illuminates a dish: its far field is C Λ1(u) + (1 - C) Λ2(u) / 2 (normalised to 1 on axis) with
+    u = π D/λ sin φ, times the obliquity factor (1 + cos φ)/2. This gives the main lobe, the nulls and
+    the near side lobes; the far side lobes of a real dish come from the feed spillover, blockage and
+    struts, which the formula leaves out, hence the ``floor_dbi`` below which the gain is not taken.
+    """
+    phi = np.radians(np.abs(np.asarray(off_axis_deg, dtype=float)))
+    wavelength = 0.299792458 / freq_ghz
+    u = np.pi * diameter_m / wavelength * np.sin(np.minimum(phi, np.pi / 2))
+    c = 10 ** (-edge_taper_db / 20.0)
+    field = (c * _lambda_function(1, u) + (1 - c) * _lambda_function(2, u) / 2.0) / (c + (1 - c) / 2.0)
+    field = field * (1 + np.cos(phi)) / 2.0
+    gain = peak_gain_dbi + 20 * np.log10(np.maximum(np.abs(field), 1e-12))
+    gain = np.where(phi > np.pi / 2, floor_dbi, gain)  # behind the dish: the floor
+    return np.maximum(gain, floor_dbi)
+
+
+def aperture_first_null_deg(diameter_m: float, freq_ghz: float, edge_taper_db: float = 10.0) -> float:
+    """Angle (deg) of the first null of :func:`aperture_gain_dbi`: the edge of its main lobe."""
+    angles = np.linspace(0.0, 30.0, 30001)
+    gain = aperture_gain_dbi(angles, 0.0, diameter_m, freq_ghz, edge_taper_db, -400.0)
+    rising = np.flatnonzero((gain[1:-1] < gain[:-2]) & (gain[1:-1] <= gain[2:]))
+    return float(angles[rising[0] + 1]) if rising.size else 30.0
+
+
+GROUND_PATTERNS = ("s465", "aperture")
+
+
+def ground_pattern_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_ghz: float,
+                            model: str = "s465", edge_taper_db: float = 10.0, floor_dbi: float = -10.0):
+    """Ground antenna gain (dBi) off its axis: ITU-R S.465 mask or the theoretical circular aperture."""
+    if model == "aperture":
+        return aperture_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz, edge_taper_db, floor_dbi)
+    return s465_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz)
+
+
+def ground_pattern_main_lobe_edge_deg(peak_gain_dbi: float, diameter_m: float, freq_ghz: float,
+                                      model: str = "s465", edge_taper_db: float = 10.0) -> float:
+    """Edge (deg) of the main lobe: RR Appendix 8 for S.465, the first null for the aperture."""
+    if model == "aperture":
+        return aperture_first_null_deg(diameter_m, freq_ghz, edge_taper_db)
+    return s465_main_lobe_edge_deg(peak_gain_dbi, diameter_m, freq_ghz)
+
+
 def sun_noise_temperature_k(
     separation_deg,
     sun_elevation_deg,
