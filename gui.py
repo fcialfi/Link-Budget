@@ -1518,6 +1518,10 @@ class LinkBudgetApp:
                 day = datetime.strptime(self.date_entry.get().strip(), "%Y-%m-%d")
             except ValueError:
                 day = datetime.now(timezone.utc)
+            # A pass loaded from the statistics: their epoch (start date), so that the passes are the same.
+            override = getattr(self, "_tle_epoch_override", None)
+            if override and override[0] == self.date_entry.get().strip():
+                day = override[1]
             when = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
             name = self.current_sat.name if self.current_sat else "CUSTOM ORBIT"
             # The same catalogue number as in the constellation (Show Constellation, Statistics).
@@ -3053,9 +3057,21 @@ class LinkBudgetApp:
         except Exception:
             interferer = ("invalid",)
         stations = tuple(self.stats_station_list.get(i) for i in self.stats_station_list.curselection())
+        constellation = bool(self.stats_constellation_var.get())
+        if self.current_sat is not None and self.current_sat.custom_orbit:
+            # The statistics build their own TLE from the orbit (at their start date), not the one shown.
+            orbit = tuple(var.get().strip() for var in (self.orbit_alt_var, self.orbit_ecc_var, self.orbit_argp_var,
+                                                        self.orbit_inc_var))
+            try:
+                orbit += (tuple(self._orbit_members()),)
+            except ValueError:
+                pass
+            if not constellation:
+                orbit += (self.orbit_ltan_var.get(), self.orbit_satnum_var.get())
+        else:
+            orbit = (self.tle1_entry.get().strip(),)
         return (self.stats_start_var.get().strip(), self.stats_days_var.get().strip(), stations,
-                self.current_sat.name if self.current_sat else None, bool(self.stats_constellation_var.get()),
-                self.tle1_entry.get().strip(), interferer)
+                self.current_sat.name if self.current_sat else None, constellation, orbit, interferer)
 
     def _check_statistics_current(self) -> None:
         """Warn in the Statistics tab when its inputs changed after the results shown were computed."""
@@ -3475,7 +3491,10 @@ class LinkBudgetApp:
         return [text]
 
     def _interference_pass_3d(self) -> None:
-        """3D Beam View of the pass double-clicked in the Interference table of the statistics."""
+        """Double-click in the Interference table: that pass in Orbit & Passes and the Downlink tab, and in 3D.
+
+        The analysed station, date and (constellation) satellite become those of the pass.
+        """
         table = self.stats_interf_table
         selection = table.selection()
         inputs = getattr(self, "stats_inputs", None) or {}
@@ -3483,19 +3502,45 @@ class LinkBudgetApp:
         if not selection or selection[0] not in records:
             return
         record = records[selection[0]]
+        step_s = float(inputs.get("step_s") or link_core.STEP_S)
+        index = self._load_pass(record.satellite, record.station,
+                                record.start + (record.end - record.start) / 2, inputs.get("start"))
+        if index is not None:
+            self._show_in_tab("Downlink", self.downlink_pass_row)
+            self.show_beam_3d()
+            return
         if record.azimuth_deg is None:
             return
-        if self.gs_var.get() != record.station:
-            if not messagebox.askyesno("3D Beam View", f"Orbit & Passes analyses {self.gs_var.get()}. Analyse "
-                                                       f"{record.station}, the station of the interferer, instead?"):
-                return
-            self.gs_var.set(record.station)
-            self.run_analysis()
-        step_s = float(inputs.get("step_s") or link_core.STEP_S)
         times = [record.start + timedelta(seconds=k * step_s) for k in range(len(record.azimuth_deg))]
         seen = pd.DataFrame({"Time (UTC)": times, "Azimuth (°)": record.azimuth_deg,
                              "Elevation (°)": record.elevation_deg})
         self.show_beam_3d(seen, step_s, f"{record.start:%Y-%m-%d}", record.satellite)
+
+    def _load_pass(self, satellite: str, station: str, when, epoch=None) -> Optional[int]:
+        """Analyse ``station`` on the day of ``when`` for ``satellite`` and select the pass in view at ``when``.
+
+        ``satellite`` may name a member of the constellation ("<name> 15:30 #1"). ``epoch``: the date of the
+        epoch of the synthetic TLE the pass comes from (the statistics start date), kept for that day.
+        Returns the index of the pass selected, or None when the analysis has no pass at that time.
+        """
+        match = re.search(r"(\d{1,2}:\d{2}) #(\d+)$", satellite or "")
+        if match and self.current_sat is not None and self.current_sat.custom_orbit:
+            plane, number = match.group(1), match.group(2)
+            if (self.orbit_ltan_var.get(), self.orbit_satnum_var.get()) != (plane, number):
+                self.orbit_ltan_var.set(plane)
+                self._refresh_orbit_choices()
+                self.orbit_satnum_var.set(number)
+        self.gs_var.set(station)
+        self.date_entry.delete(0, tk.END)
+        self.date_entry.insert(0, f"{when:%Y-%m-%d}")
+        self._tle_epoch_override = (f"{when:%Y-%m-%d}", epoch) if epoch is not None else None
+        self.run_analysis()
+        moment = pd.Timestamp(when)
+        for k, (start, end, _direction) in enumerate(getattr(self, "contact_windows", None) or []):
+            if pd.Timestamp(start) <= moment <= pd.Timestamp(end):
+                self._select_pass(k)
+                return k
+        return None
 
     def _fill_interference_table(self, inputs) -> None:
         """Passes over the interferer's station, the most degraded first."""
@@ -3525,7 +3570,8 @@ class LinkBudgetApp:
             + (f" ({hidden} passes shorter than {min_s / 60:g} min hidden)" if hidden else "")
             + (", " + ("shown here" if self.stats_interf_below_var.get() else "all shown")
                if long_enough else "")
-            + ": the most degraded first (click a heading to sort, double-click a pass for its 3D Beam View). "
+            + ": the most degraded first (click a heading to sort, double-click a pass to load it in the Downlink "
+            "tab and see it in 3D). "
             "Usable: margin ≥ the required margin; 'without' adds back the C/N0 loss of the interference.")
         ordered = sorted(shown, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
         self._interference_records = {}
@@ -4843,14 +4889,19 @@ class LinkBudgetApp:
 
     def _go_to_interferer(self) -> None:
         """Show the Interferer panel (from the header badge)."""
+        self._show_in_tab("Orbit & Passes", self.interferer_frame)
+
+    def _show_in_tab(self, text: str, widget) -> None:
+        """Select the main tab named ``text`` and scroll it so that ``widget`` is at the top."""
         tabs = self.main_tabs
-        tabs.select(tabs.tabs()[0])
+        for tab in tabs.tabs():
+            if tabs.tab(tab, "text") == text:
+                tabs.select(tab)
         self.root.update_idletasks()
         try:
             canvas = self._wheel_targets[tabs.select()]()
-            top = canvas.canvasy(0) + self.interferer_frame.winfo_rooty() - canvas.winfo_rooty()
-            height = canvas.bbox("all")[3]
-            canvas.yview_moveto(max(0.0, (top - 20) / height))
+            top = canvas.canvasy(0) + widget.winfo_rooty() - canvas.winfo_rooty()
+            canvas.yview_moveto(max(0.0, (top - 20) / canvas.bbox("all")[3]))
         except Exception:
             pass
 
@@ -8657,6 +8708,7 @@ class LinkBudgetApp:
                 ttk.Button(row, text=text, width=3, command=lambda step=step: self._step_pass(step)).pack(
                     side=tk.LEFT, padx=(0, 2))
             if interference:
+                self.downlink_pass_row = row
                 check = ttk.Checkbutton(row, text="Interferer", variable=self.interferer_var,
                                         command=self._interferer_changed)
                 self.downlink_interferer_note = tk.StringVar(value="")
