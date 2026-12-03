@@ -454,59 +454,11 @@ def _info_icon(parent, text: str) -> ttk.Label:
 
 
 # Statistics tab: what each column of its tables means (tooltips over the headings).
-STATS_STATION_COLUMN_TIPS = {
-    "Station": "ground station of the network.",
-    "Antennas": "antennas of the site (ground_stations.csv); one used unless 'Use backup antennas' is ticked.",
-    "Served [min/day]": "minutes per day in which the station's antennas download a satellite.",
-    "Volume [MB/day]": "data downloaded through this station per day.",
-    "Busy [%]": "share of the antenna time in use.",
-    "Contention [min/day]": "minutes per day with more satellites usable at the station than antennas.",
-}
-STATS_SAT_COLUMN_TIPS = {
-    "Satellite": "satellite of the constellation.",
-    "Served [min/day]": "minutes per day in which a station downloads this satellite.",
-    "Conflicts [min/day]": "minutes per day in which the satellite is usable but every station is busy with others.",
-    "Volume [MB/day]": "data downloaded from this satellite per day.",
-    "Max On Board [MB]": "highest occupation of its on-board memory.",
-    "Latency mean/max [min]": "time from the sensing of the data to their arrival on ground: mean and maximum.",
-    "Within Req. [%]": "share of the data on ground within the latency requirement.",
-}
-STATS_DAY_COLUMN_TIPS = {
-    "Date": "day (UTC).",
-    "Contacts": "passes of the day.",
-    "Contact [min]": "minutes of contact of the day.",
-    "Usable [min]": "minutes with the margin at least the required margin.",
-    "Capacity [MB]": "data that the usable minutes can carry (information bit rate × usable time).",
-    "Downloaded [MB]": "data actually downloaded (at most the data on board).",
-    "Max Gap [min]": "longest time without contact in the day.",
-    "On Board [MB]": "data on board at the end of the day.",
-}
-STATS_PASS_COLUMN_TIPS = {
-    "Start (UTC)": "start of the contact.",
-    "End": "end of the contact.",
-    "Stations": "station(s) used during the contact.",
-    "Max El [deg]": "highest elevation of the satellite seen from the station.",
-    "Contact [min]": "duration of the contact.",
-    "Usable [min]": "minutes with the margin at least the required margin.",
-    "Capacity [MB]": "data that the usable minutes can carry.",
-    "Downloaded [MB]": "data actually downloaded in the contact.",
-    "Min Margin [dB]": "lowest margin of the contact: Eb/No minus the required Eb/No.",
-}
-STATS_INTERFERENCE_COLUMN_TIPS = {
-    "Satellite": "satellite of the pass.",
-    "Start (UTC)": "start of the pass over the interferer's station (above the minimum elevation).",
-    "End": "end of the pass.",
-    "Max El [deg]": "highest elevation of the pass.",
-    "Min Sep. [deg]": "smallest angle, during the pass, between the antenna axis (tracking the satellite) and the "
-                      "direction of the interferer: the angle at which the pattern gives the gain towards it.",
-    "Max Degr. [dB]": "largest loss of C/N0 due to the interference, 10 log(1 + I0/N0), at the worst sample "
-                      "(usually where the antenna points closest to the interferer).",
-    "Usable w/o [min]": "minutes with the margin at least the required margin, without the interferer.",
-    "Usable with [min]": "the same minutes with the interferer.",
-    "Lost [min]": "usable minutes lost to the interference (without minus with).",
-    "Min Margin w/o / with [dB]": "lowest margin of the pass (Eb/No minus the required Eb/No), without and with "
-                                  "the interferer; below the required margin the minutes are not usable.",
-}
+STATS_STATION_COLUMN_TIPS = statistics_report.COLUMN_NOTES["stations"]
+STATS_SAT_COLUMN_TIPS = statistics_report.COLUMN_NOTES["satellites"]
+STATS_DAY_COLUMN_TIPS = statistics_report.COLUMN_NOTES["days"]
+STATS_PASS_COLUMN_TIPS = statistics_report.COLUMN_NOTES["passes"]
+STATS_INTERFERENCE_COLUMN_TIPS = statistics_report.COLUMN_NOTES["interference"]
 
 class _TreeviewRowTooltip:
     """Hover tooltip showing a per-row text for a ``ttk.Treeview``.
@@ -3571,10 +3523,38 @@ class LinkBudgetApp:
         for row in rows:  # "EPS-Sterna 15:30 #2" -> "15:30 #2": the mission is in the title
             match = re.search(r"\d{1,2}:\d{2} #\d+$", row[0])
             row[0] = match.group(0) if match else row[0]
-        note = getattr(self, "_interference_pdf_note", "")
-        if len(rows) > max_rows:
-            note += f" First {max_rows} of {len(rows)}; all the passes are in the CSV export."
-        return {"interference_note": note, "interference_rows": rows[:max_rows]}
+        note = f"First {max_rows} of {len(rows)} passes; all of them are in the CSV export." if len(rows) > max_rows else ""
+        return {"interference_note": note, "interference_rows": rows[:max_rows],
+                "interference_constraints": list(getattr(self, "_interference_constraints", []))}
+
+    def _interference_constraint_rows(self, inputs, below: int, total: int, hidden: int, min_minutes: float) -> list:
+        """(name, value) of what the Interference table was computed with and which passes it lists."""
+        station, interference = inputs["interference"]
+        budget = inputs.get("budget") or {}
+        model = "circular aperture" if interference.pattern_model == "aperture" else "ITU-R S.465"
+        pattern = (f"{model}, {interference.edge_taper_db:g} dB edge taper, floor {interference.floor_dbi:g} dBi"
+                   if interference.pattern_model == "aperture" else f"{model}, floor -10 dBi")
+        interferer = f"{station}, Az {interference.az_deg:g}°, El {interference.el_deg:g}°"
+        level = f"I0 {interference.i0_dbm_hz:g} dBm/Hz, rejection {interference.rejection_db:g} dB"
+        if interference.polarisation_loss_db:
+            level += (f", polarisation loss {interference.polarisation_loss_db:g} dB"
+                      + (" (main lobe only)" if interference.polarisation_main_lobe_only else ""))
+        level += (f", N0 {interference.n0_dbm_hz:g} dBm/Hz" if interference.n0_dbm_hz is not None
+                  else ", N0 = k·Tsys (Tsys = Gmax / (G/T))")
+        rows = [
+            ("Interferer", interferer),
+            ("Interference", level),
+            ("Ground antenna", f"Gmax {interference.peak_gain_dbi:.1f} dBi, pattern {pattern}"),
+        ]
+        if budget:
+            rows.append(("Usable", f"margin (Eb/No minus the required Eb/No, {budget.get('required_ebno', 0.0):g} dB) "
+                                   f"at least the required margin ({budget.get('required_margin', 0.0):g} dB)"))
+        listed = (f"{below} of {total} passes below the required margin with the interferer"
+                  if self.stats_interf_below_var.get() else f"all {total} passes ({below} below the required margin)")
+        if hidden:
+            listed += f"; {hidden} passes shorter than {min_minutes:g} min left out"
+        rows.append(("Listed", listed + "; the most degraded first"))
+        return rows
 
     def _fill_interference_table(self, inputs) -> None:
         """Passes over the interferer's station, the most degraded first."""
@@ -3598,14 +3578,9 @@ class LinkBudgetApp:
         below = [p for p in long_enough if p.min_margin_with_db < required]
         shown = below if self.stats_interf_below_var.get() else long_enough
         hidden = len(log) - len(long_enough)
-        # The same list in the PDF report.
-        self._interference_pdf_note = (
-            f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required margin "
-            f"({required:g} dB) with the interferer"
-            + (f" ({hidden} passes shorter than {min_s / 60:g} min left out)" if hidden else "")
-            + ("; those are listed" if self.stats_interf_below_var.get() else "; all are listed")
-            + ", the most degraded first. Usable: margin ≥ the required margin; 'w/o' adds back the C/N0 loss "
-              "of the interference. Min sep.: closest angle between the antenna axis and the interferer.")
+        # The same list in the reports, with what it was computed with.
+        self._interference_constraints = self._interference_constraint_rows(
+            inputs, len(below), len(long_enough), hidden, min_s / 60.0)
         self.stats_interf_hint_var.set(
             f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required "
             f"margin ({required:g} dB) with the interferer"
