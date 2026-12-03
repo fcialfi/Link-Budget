@@ -697,17 +697,39 @@ class InterfererApproach:
 def resample_pass(az_deg, el_deg, samples_per_step: int = 30) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(azimuth, elevation, position) of a pass resampled ``samples_per_step`` times finer.
 
-    Azimuth is unwrapped before the linear interpolation, so a pass crossing
-    North is not interpolated the long way round. ``position`` is the
-    fractional index of each point in the original samples.
+    Between two samples the direction moves along the great circle joining
+    them (spherical linear interpolation of the unit vectors), close to the
+    real path of the antenna. Interpolating azimuth and elevation linearly
+    instead bends each step into a curve, by degrees near the zenith where
+    the azimuth turns fast. ``position`` is the fractional index of each
+    point in the original samples.
     """
-    az = np.unwrap(np.radians(np.asarray(az_deg, dtype=float)))
+    az = np.asarray(az_deg, dtype=float)
     el = np.asarray(el_deg, dtype=float)
     if el.size == 0:
         raise ValueError("A pass with no samples.")
     position = np.linspace(0.0, el.size - 1, (el.size - 1) * max(1, int(samples_per_step)) + 1)
-    index = np.arange(el.size)
-    return np.degrees(np.interp(position, index, az)) % 360.0, np.interp(position, index, el), position
+    if el.size == 1:
+        return az % 360.0, el.copy(), position
+    vectors = enu_unit_vector(az, el)
+    k = np.minimum(np.floor(position).astype(int), el.size - 2)
+    t = position - k
+    start, end = vectors[:, k], vectors[:, k + 1]
+    omega = np.arccos(np.clip(np.sum(start * end, axis=0), -1.0, 1.0))
+    small = omega < 1e-9
+    sin_omega = np.where(small, 1.0, np.sin(omega))
+    w0 = np.where(small, 1.0 - t, np.sin((1.0 - t) * omega) / sin_omega)
+    w1 = np.where(small, t, np.sin(t * omega) / sin_omega)
+    v = w0 * start + w1 * end
+    v /= np.linalg.norm(v, axis=0)
+    fine_el = np.degrees(np.arcsin(np.clip(v[2], -1.0, 1.0)))
+    fine_az = np.degrees(np.arctan2(v[0], v[1])) % 360.0
+    # Exact sample directions (no rounding through the vectors).
+    exact = t == 0.0
+    fine_az[exact], fine_el[exact] = az[k[exact]] % 360.0, el[k[exact]]
+    last = position == el.size - 1
+    fine_az[last], fine_el[last] = az[-1] % 360.0, el[-1]
+    return fine_az, fine_el, position
 
 
 def enu_unit_vector(az_deg, el_deg) -> np.ndarray:

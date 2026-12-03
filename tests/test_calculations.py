@@ -1286,10 +1286,20 @@ def test_interferer_approach_far_pass_does_not_cross():
 
 
 def test_resample_pass_crosses_north_the_short_way():
-    az, el, position = calculations.resample_pass([350.0, 10.0], [20.0, 30.0], samples_per_step=4)
-    assert np.allclose(az, [350.0, 355.0, 0.0, 5.0, 10.0])
-    assert np.allclose(el, [20.0, 22.5, 25.0, 27.5, 30.0])
+    az, el, position = calculations.resample_pass([350.0, 10.0], [20.0, 20.0], samples_per_step=4)
+    assert az[0] == pytest.approx(350.0) and az[-1] == pytest.approx(10.0)
+    assert np.all((az > 349.0) | (az < 11.0))  # never the long way round
+    assert az[2] == pytest.approx(0.0, abs=1e-9) or az[2] == pytest.approx(360.0)
     assert np.allclose(position, [0.0, 0.25, 0.5, 0.75, 1.0])
+
+
+def test_resample_pass_follows_the_great_circle_over_the_zenith():
+    # Two samples 10° either side of the zenith on the same vertical: the path goes through the zenith,
+    # where interpolating azimuth would swing round the horizon instead.
+    az, el, _position = calculations.resample_pass([90.0, 270.0], [80.0, 80.0], samples_per_step=2)
+    assert el[1] == pytest.approx(90.0, abs=1e-6)
+    steps = calculations.angular_separation_deg(el[:-1], az[:-1], el[1:], az[1:])
+    assert np.allclose(steps, 10.0)  # evenly spaced along the arc
 
 
 def test_enu_unit_vector():
