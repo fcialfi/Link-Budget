@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Static link budget: Export HTML next to Export PDF, the same report (constraints, summary, inputs, link budget, PFD, tolerances, legend, method) as one HTML file.
 - Static link budget PDF: a Constraints table at the top (station, geometry, orbit epoch, analysis period, weather, required Eb/No and margins, PFD limit) and a Legend of the columns and key figures. Statistics reports: the analysis period with its end and the orbit epoch (custom orbit: the epoch used, an arbitrary start; else the TLE epoch) among the inputs.
 - Statistics reports (PDF and HTML): a legend of the columns under each table, with the same texts as the tooltips of the window (in HTML also on the headings). The Interference section opens with its constraints (interferer, I0 and rejection, ground antenna and pattern, the usable threshold, which passes are listed) instead of a long note.
 - HTML report, 3D view of a pass: the view stays centred whatever the tilt and fits small windows; releasing a drag outside the box no longer closes it (only a click on the dark background, Close or Esc); Reset view (or a double-click) brings the view back.

@@ -664,6 +664,35 @@ def numbered_canvas(header_text: str, right_text: str, stamp: str, app_version: 
     return NumberedCanvas
 
 
+def method_items(budget: Dict[str, Any]) -> List[str]:
+    """The Method and Assumptions bullets of the report."""
+
+    method = [
+        "Slant range from the elevation angle and a circular orbit at the given altitude over a "
+        "spherical Earth (no TLE involved): a single, typically worst-case, geometry.",
+        "Atmospheric attenuation from the ITU-R P.618 slant-path model at the ground station "
+        "location (gas P.676, cloud P.840, rain P.618/P.837"
+        + (", tropospheric scintillation P.618)." if budget.get("scintillation_included") else
+           "; tropospheric scintillation excluded)."),
+        "Received S/No = Rx Power + G/T + 228.6 dB (Boltzmann constant); Eb/No referred to the "
+        "transfer frame bit rate (coded bit rate without channel coding = information bit rate × "
+        "formatting factor), after modulation and receiver degradations.",
+        "Statistical margins assume independent contributors (ECSS/CCSDS link budget convention).",
+    ]
+    if budget.get("ionospheric_scintillation"):
+        method.insert(
+            2,
+            "Ionospheric scintillation fade from the S4 index (ITU-R P.531): S4 scaled to the link "
+            "frequency as f^-1.5, peak-to-peak power fluctuation 27.5·S4^1.26 dB, fade taken as half "
+            "of it; method and reference S4 (Kiruna, 99.9% of the time) from ESA technical note "
+            "AWS-TN-ESA-SYS-0052. The geomagnetic zone of the station is from a dipole model. For the "
+            "L-band downlink to Svalbard the note finds 1 to more than 3 dB of ionospheric fading and "
+            "1.8 to more than 3 dB of total (tropospheric + ionospheric) attenuation, and recommends "
+            "conservative values until site measurements are available.",
+        )
+    return method
+
+
 def build_static_report_pdf(
     file_path: str,
     budget: Dict[str, Any],
@@ -922,29 +951,7 @@ def build_static_report_pdf(
     ))
 
     # ---- Method ------------------------------------------------------------
-    method = [
-        "Slant range from the elevation angle and a circular orbit at the given altitude over a "
-        "spherical Earth (no TLE involved): a single, typically worst-case, geometry.",
-        "Atmospheric attenuation from the ITU-R P.618 slant-path model at the ground station "
-        "location (gas P.676, cloud P.840, rain P.618/P.837"
-        + (", tropospheric scintillation P.618)." if budget.get("scintillation_included") else
-           "; tropospheric scintillation excluded)."),
-        "Received S/No = Rx Power + G/T + 228.6 dB (Boltzmann constant); Eb/No referred to the "
-        "transfer frame bit rate (coded bit rate without channel coding = information bit rate × "
-        "formatting factor), after modulation and receiver degradations.",
-        "Statistical margins assume independent contributors (ECSS/CCSDS link budget convention).",
-    ]
-    if budget.get("ionospheric_scintillation"):
-        method.insert(
-            2,
-            "Ionospheric scintillation fade from the S4 index (ITU-R P.531): S4 scaled to the link "
-            "frequency as f^-1.5, peak-to-peak power fluctuation 27.5·S4^1.26 dB, fade taken as half "
-            "of it; method and reference S4 (Kiruna, 99.9% of the time) from ESA technical note "
-            "AWS-TN-ESA-SYS-0052. The geomagnetic zone of the station is from a dipole model. For the "
-            "L-band downlink to Svalbard the note finds 1 to more than 3 dB of ionospheric fading and "
-            "1.8 to more than 3 dB of total (tropospheric + ionospheric) attenuation, and recommends "
-            "conservative values until site measurements are available.",
-        )
+    method = method_items(budget)
     story.append(KeepTogether(
         [Paragraph("Method and Assumptions", styles["h1"])]
         + [Paragraph("• " + _rich(item), styles["body"]) for item in method]
