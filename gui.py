@@ -4341,11 +4341,13 @@ class LinkBudgetApp:
     def _toggle_interference_here(self) -> None:
         """'Interferer in the budget' of the Downlink tab: also shows the interferer when turned on."""
         if self.interference_var.get():
+            shown = self.interferer_var.get()
             self.interferer_var.set(True)
             try:
                 self._interference()
             except ValueError as exc:
                 self.interference_var.set(False)
+                self.interferer_var.set(shown)
                 messagebox.showerror("Interference", f"{exc}\n\nEnter it in Orbit & Passes → Interferer Check.")
                 return
             self._draw_skyplot()
@@ -4597,6 +4599,7 @@ class LinkBudgetApp:
             header.config(text=_header_text())
             _draw_inset()
             _update()
+            self._pattern_changed()  # the interference in the DL budget uses the same Gmax
 
         gmax_entry.bind("<Return>", _apply_gmax)
         ttk.Label(gain_row, text="Pattern").pack(side=tk.LEFT, padx=(24, 6))

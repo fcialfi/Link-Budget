@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fix: a Gmax applied in the 3D Beam View now also re-runs the DL budget when the interferer is in it (it was used only at the next refresh); turning 'Interferer in the budget' on with incomplete inputs no longer leaves 'Show interferer' ticked.
 - Interference polarisation: the default is now no loss (0 dB), the worst case for an unknown source and the right value for a level measured with a linear probe from a dual-polarised or depolarised source; 'Linear into circular (3 dB)' stays available.
 - Ground antenna pattern: besides the ITU-R S.465 mask, a theoretical circular aperture (parabolic-on-pedestal illumination with an edge taper, 10 dB by default: main lobe, nulls and side lobes, not below a floor, −10 dBi by default), chosen in Interferer Check or in the 3D Beam View and used by the interference in the DL budget; the G(φ) plot shows both, the one not chosen dotted.
 - Interference: polarisation of the interferer against the circular downlink (Linear into circular 3 dB by default, same sense 0 dB, opposite sense or other with the loss typed), taken off I0 at the receiver everywhere or only within the main lobe of the ground antenna.
