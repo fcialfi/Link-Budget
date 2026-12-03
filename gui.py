@@ -1733,17 +1733,19 @@ class LinkBudgetApp:
             "name": "Name", "latitude_deg": "Latitude [deg]", "longitude_deg": "Longitude [deg]",
             "altitude_m": "Altitude [m]", "antenna_diameter_m": "Diameter [m]", "gt_dbk": "G/T [dB/K]",
             "gt_elevation_deg": "G/T El. [deg]", "tsys_k": "Tsys [K]", "antennas": "Antennas",
+            "gain_dbi": "Gmax [dBi]",
         }
         rows = calculations.ground_station_rows()
         win = tk.Toplevel(self.root)
         win.title("Ground Stations")
-        win.geometry("1180x460")
+        win.geometry("1320x460")
         ttk.Label(
             win,
             text="Optional columns may be left empty: Diameter scales the mission G/T; G/T, G/T El. and Tsys "
                  "are the station's own measured values (they replace the mission G/T); Antennas counts the "
-                 "backups too. Double-click a row to edit it. Saved as CSV (opens in Excel).",
-            wraplength=1010, justify="left", foreground=PALETTE["text_muted"],
+                 "backups too; Gmax is the antenna peak gain of the ITU-R S.465 pattern (3D Beam View; else "
+                 "from G/T + 10 log Tsys). Double-click a row to edit it. Saved as CSV (opens in Excel).",
+            wraplength=1280, justify="left", foreground=PALETTE["text_muted"],
         ).pack(anchor="w", padx=10, pady=(8, 4))
         table = ttk.Treeview(win, columns=columns, show="headings", height=12)
         for col in columns:
@@ -2734,7 +2736,7 @@ class LinkBudgetApp:
         _add_tooltip(
             backup_check,
             "Normally one antenna per site is used and the others are backups. Checked: every antenna of a "
-            "station (last column of ground_stations.csv) serves a satellite at the same time, a what-if "
+            "station (antennas column of ground_stations.csv) serves a satellite at the same time, a what-if "
             "for the constellation statistics.",
         )
 
@@ -4156,6 +4158,8 @@ class LinkBudgetApp:
         override = getattr(self, "_gmax_override", {}).get(name)
         if override is not None:
             return diameter, freq, float(override), "set in the 3D Beam View"
+        if name in calculations.GROUND_STATION_GAINS:
+            return diameter, freq, float(calculations.GROUND_STATION_GAINS[name]), "Gmax of the station catalogue"
         try:
             link = self._link_inputs()
             station = self._station(name)

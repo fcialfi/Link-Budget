@@ -115,7 +115,7 @@ def load_ground_stations(file_path: str | None = None) -> dict[str, tuple[float,
 # Columns of the ground station catalogue (CSV with this header; the first four required).
 STATION_COLUMNS = (
     "name", "latitude_deg", "longitude_deg", "altitude_m", "antenna_diameter_m",
-    "gt_dbk", "gt_elevation_deg", "tsys_k", "antennas",
+    "gt_dbk", "gt_elevation_deg", "tsys_k", "antennas", "gain_dbi",
 )
 
 
@@ -144,6 +144,7 @@ def ground_station_rows() -> list[dict]:
             "antenna_diameter_m": GROUND_STATION_DIAMETERS.get(name),
             "gt_dbk": own.get("gt_dbk"), "gt_elevation_deg": own.get("ref_elevation_deg"),
             "tsys_k": own.get("tsys_k"), "antennas": GROUND_STATION_ANTENNAS.get(name),
+            "gain_dbi": GROUND_STATION_GAINS.get(name),
         })
     return rows
 
@@ -152,6 +153,7 @@ def _read_ground_stations(
     file_path: str | None = None,
     gt_values: Optional[dict] = None,
     antennas: Optional[dict] = None,
+    gains: Optional[dict] = None,
 ) -> tuple[dict[str, tuple[float, float, float]], dict[str, float]]:
     """Stations and antenna diameters (when given) of a ground stations file.
 
@@ -159,7 +161,8 @@ def _read_ground_stations(
     elevation it refers to (deg, clear sky), the system noise temperature
     (K) and the number of antennas; filled into ``gt_values`` as {name:
     {"gt_dbk", "ref_elevation_deg", "tsys_k"}} (None for an empty field) and
-    ``antennas`` as {name: count}.
+    ``antennas`` as {name: count}; last, the peak gain of the antenna (dBi), filled into ``gains``
+    as {name: dBi} (the Gmax of the ITU-R S.465 pattern of the 3D Beam View).
     """
 
     # Default to the current GROUND_STATIONS_FILE, which the GUI may have
@@ -194,8 +197,8 @@ def _read_ground_stations(
         parts = [p.strip() for p in line.split(delimiter)]
         if not 4 <= len(parts) <= len(columns):
             raise ValueError(
-                f"Line {line_no} in {file_path} must have 4 to 9 comma-separated fields: name, latitude, "
-                "longitude, altitude [, diameter, G/T, G/T elevation, Tsys, antennas]"
+                f"Line {line_no} in {file_path} must have 4 to 10 comma-separated fields: name, latitude, "
+                "longitude, altitude [, diameter, G/T, G/T elevation, Tsys, antennas, peak gain]"
             )
         row = dict(zip(columns, parts))
         name = row["name"]
@@ -211,6 +214,8 @@ def _read_ground_stations(
             if gt_values is not None and _num("gt_dbk") is not None:
                 gt_values[name] = {"gt_dbk": _num("gt_dbk"), "ref_elevation_deg": _num("gt_elevation_deg"),
                                    "tsys_k": _num("tsys_k")}
+            if gains is not None and _num("gain_dbi") is not None:
+                gains[name] = _num("gain_dbi")
             if row.get("antennas"):
                 count = int(float(row["antennas"]))
                 if count < 1:
@@ -241,13 +246,16 @@ def reload_ground_stations(file_path: str) -> dict[str, tuple[float, float, floa
     file_path = os.path.abspath(file_path)
     gt_values: dict = {}
     counts: dict = {}
-    stations, diameters = _read_ground_stations(file_path, gt_values, counts)
+    gains: dict = {}
+    stations, diameters = _read_ground_stations(file_path, gt_values, counts, gains)
     GROUND_STATIONS_FILE = file_path
     GROUND_STATIONS = stations
     GROUND_STATION_DIAMETERS = diameters
     GROUND_STATION_ANTENNAS.clear()
     GROUND_STATION_ANTENNAS.update(counts)
     GROUND_STATION_GT = gt_values
+    GROUND_STATION_GAINS.clear()
+    GROUND_STATION_GAINS.update(gains)
     return stations
 
 
@@ -257,9 +265,11 @@ GROUND_STATION_DIAMETERS: dict[str, float] = {}
 GROUND_STATION_GT: dict[str, dict] = {}
 # Number of antennas of the stations whose catalogue line gives it (default 1).
 GROUND_STATION_ANTENNAS: dict[str, int] = {}
+# Peak gain (dBi) of the stations whose catalogue line gives it: the Gmax of the S.465 pattern.
+GROUND_STATION_GAINS: dict[str, float] = {}
 try:
     GROUND_STATIONS, GROUND_STATION_DIAMETERS = _read_ground_stations(
-        gt_values=GROUND_STATION_GT, antennas=GROUND_STATION_ANTENNAS
+        gt_values=GROUND_STATION_GT, antennas=GROUND_STATION_ANTENNAS, gains=GROUND_STATION_GAINS
     )
 except Exception as exc:  # pragma: no cover - fallback for packaging/runtime errors
     print(f"Warning: using fallback ground stations: {exc}", file=sys.stderr)
