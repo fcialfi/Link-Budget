@@ -28,6 +28,7 @@ from skyfield.api import EarthSatellite, load, wgs84
 import calculations
 
 STEP_S = 30
+BOLTZMANN_J_K = 1.380649e-23
 
 
 @dataclass
@@ -104,6 +105,34 @@ class LinkInputs:
     def gt_model_for(self, station: Station) -> Optional[dict]:
         """The G/T-versus-elevation inputs for ``station`` (see :func:`station_gt`)."""
         return station_gt(station, self.gt_gs, self.gt_ref_diameter_m, self.gt_model)[1]
+
+
+@dataclass
+class Interference:
+    """A fixed interferer seen from the station, added to the downlink noise.
+
+    ``i0_dbm_hz`` is its power spectral density at the input of an isotropic
+    (0 dBi) antenna at the station; it enters the receiver with the ground
+    antenna gain towards it (ITU-R S.465, ``peak_gain_dbi`` and the diameter
+    of the station) less ``rejection_db`` (e.g. a filter against an
+    out-of-band emitter), and adds to N0 like the Sun noise. N0 is k·Tsys with
+    Tsys = Gmax / (G/T) at each sample (the G/T of the pass, with the Sun), the
+    noise at the antenna output where the carrier has Gmax; ``n0_dbm_hz``,
+    when given, replaces it (a density at the same point of the chain).
+    """
+
+    az_deg: float
+    el_deg: float
+    i0_dbm_hz: float
+    peak_gain_dbi: float
+    rejection_db: float = 0.0
+    n0_dbm_hz: Optional[float] = None
+
+
+def interference_degradation_db(i0_rx_dbm_hz, tsys_k) -> np.ndarray:
+    """dB by which an interference density (dBm/Hz, at the receiver input) lowers C/N0 with noise ``tsys_k``."""
+    n0_dbm_hz = 10.0 * np.log10(BOLTZMANN_J_K * np.asarray(tsys_k, dtype=float)) + 30.0
+    return 10.0 * np.log10(1.0 + 10.0 ** ((np.asarray(i0_rx_dbm_hz, dtype=float) - n0_dbm_hz) / 10.0))
 
 
 def station_gt(
@@ -244,6 +273,7 @@ class PassAnalysis:
         link: Optional[LinkInputs] = None,
         min_elevation_deg: float = calculations.MIN_ELEVATION_DEG,
         step_s: int = STEP_S,
+        interference: Optional[Interference] = None,
     ):
         self.ts = load.timescale()
         self.sat = EarthSatellite(tle[0], tle[1], "SAT", self.ts)
@@ -252,6 +282,7 @@ class PassAnalysis:
         self.link = link
         self.min_elevation_deg = min_elevation_deg
         self.step_s = step_s
+        self.interference = interference
         self.freq = (link.freq_ghz if link else 1.0) * u.GHz
         self._tables: dict[str, Any] = {}
 
@@ -320,6 +351,13 @@ class PassAnalysis:
             )
         elif scaling:
             text += f" ({self.station.d_gs:g} m antenna: {scaling:+.2f} dB from the reference antenna)"
+        it = self.interference
+        if it is not None:
+            text += (
+                f"\nInterferer Az {it.az_deg:g}°, El {it.el_deg:g}°: I0 {it.i0_dbm_hz:g} dBm/Hz at 0 dBi"
+                f"\n  + S.465 gain (Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection, "
+                + (f"N0 {it.n0_dbm_hz:g} dBm/Hz" if it.n0_dbm_hz is not None else "N0 = k·Gmax/(G/T)")
+            )
         if self._sun_applies():
             flux = self.link.solar_flux_sfu
             text += (
@@ -369,7 +407,7 @@ class PassAnalysis:
             frame["Slant Range (km)"] = np.round(slant_ranges, 2)
         else:
             frame = self._budget(frame, times, sky_times, altitudes, slant_ranges, dopplers, off_boresight,
-                                 visible, budget, sun_sep, sun_el)
+                                 visible, budget, sun_sep, sun_el, azimuth)
         frame["Sun Separation (°)"] = np.round(sun_sep, 2)
         if self.link is not None:
             rate = calculations.doppler_rate_hz_s(self.sat, self.gs, sky_times, self.link.freq_ghz * 1e9)
@@ -382,7 +420,7 @@ class PassAnalysis:
         return frame
 
     def _budget(self, frame, times, sky_times, altitudes, slant_ranges, dopplers, off_boresight, visible, budget,
-                sun_sep, sun_el):
+                sun_sep, sun_el, azimuth=None):
         link, st = self.link, self.station
         grid, attenuation, gt_grid, tsys_grid = self._downlink_tables()
         atm = calculations.interpolate_vs_elevation(np.asarray(altitudes, dtype=float), grid, attenuation)
@@ -393,6 +431,23 @@ class PassAnalysis:
             tsys = calculations.interpolate_vs_elevation(np.asarray(altitudes, dtype=float), grid, tsys_grid)
             sun_db = 10 * np.log10(1.0 + self._sun_noise_k(sun_sep, sun_el) / tsys)
             gt = gt - sun_db
+        interference = None
+        if self.interference is not None and azimuth is not None:
+            it = self.interference
+            elevation = np.asarray(altitudes, dtype=float)
+            separation = calculations.angular_separation_deg(elevation, np.asarray(azimuth, dtype=float),
+                                                             it.el_deg, it.az_deg)
+            gain = calculations.s465_gain_dbi(separation, it.peak_gain_dbi, st.d_gs, link.freq_ghz)
+            i0_rx = it.i0_dbm_hz + gain - it.rejection_db
+            if it.n0_dbm_hz is not None:
+                tsys = np.full_like(elevation, 10 ** ((it.n0_dbm_hz - 30.0) / 10.0) / BOLTZMANN_J_K)
+            else:
+                # The noise temperature the peak gain and the G/T (with the Sun) imply at each sample, so that
+                # I0 and N0 are both referred to the antenna output with the gain of the carrier.
+                tsys = 10 ** ((it.peak_gain_dbi - gt) / 10.0)
+            interference_db = interference_degradation_db(i0_rx, tsys)
+            gt = gt - interference_db
+            interference = (separation, gain, i0_rx, interference_db)
         ul_atm = None
         ul = link.uplink
         if ul is not None:
@@ -424,6 +479,11 @@ class PassAnalysis:
             params["G/T GS (dB/K)"] = float(gt[i])
             if sun_db is not None:
                 params["Sun Noise (dB)"] = round(float(sun_db[i]), 2)
+            if interference is not None:
+                params["Interferer Separation (°)"] = round(float(interference[0][i]), 2)
+                params["GS Gain to Interferer (dBi)"] = round(float(interference[1][i]), 2)
+                params["Interference I0 (dBm/Hz)"] = round(float(interference[2][i]), 2)
+                params["Interference (dB)"] = round(float(interference[3][i]), 2)
             for key in _ROUNDED:
                 if params.get(key) is not None:
                     params[key] = round(params[key], _DECIMALS.get(key, 2))
