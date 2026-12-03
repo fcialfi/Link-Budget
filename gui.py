@@ -2901,6 +2901,7 @@ class LinkBudgetApp:
 
         for column in self.stats_interf_table["columns"]:
             self.stats_interf_table.heading(column, command=lambda c=column: _sort_interference(c))
+        self.stats_interf_table.bind("<Double-1>", lambda _e: self._interference_pass_3d())
         self.stats_result = None
 
     def _clear_statistics(self, message: str) -> None:
@@ -3099,7 +3100,7 @@ class LinkBudgetApp:
                                 frame["Visible"].to_numpy(dtype=bool), margin,
                                 frame["Interference (dB)"].to_numpy(dtype=float),
                                 frame["Interferer Separation (°)"].to_numpy(dtype=float),
-                                budget["required_margin"],
+                                budget["required_margin"], frame["Azimuth (°)"].to_numpy(dtype=float),
                             ))
                     result[name][analysis.station.name] = pass_statistics.DaySamples(
                         day_start,
@@ -3323,6 +3324,27 @@ class LinkBudgetApp:
                      f"{worst.max_degradation_db:.1f} dB, {worst.lost_min:.1f} min lost")
         return [text]
 
+    def _interference_pass_3d(self) -> None:
+        """3D Beam View of the pass double-clicked in the Interference table of the statistics."""
+        table = self.stats_interf_table
+        selection = table.selection()
+        inputs = getattr(self, "stats_inputs", None) or {}
+        records = getattr(self, "_interference_records", {})
+        if not selection or selection[0] not in records:
+            return
+        record = records[selection[0]]
+        if record.azimuth_deg is None:
+            return
+        if self.gs_var.get() != record.station:
+            messagebox.showinfo("3D Beam View", f"Select {record.station} in Orbit & Passes (the station of the "
+                                                "interferer) to see this pass in 3D.")
+            return
+        step_s = float(inputs.get("step_s") or link_core.STEP_S)
+        times = [record.start + timedelta(seconds=k * step_s) for k in range(len(record.azimuth_deg))]
+        seen = pd.DataFrame({"Time (UTC)": times, "Azimuth (°)": record.azimuth_deg,
+                             "Elevation (°)": record.elevation_deg})
+        self.show_beam_3d(seen, step_s, f"{record.start:%Y-%m-%d}", record.satellite)
+
     def _fill_interference_table(self, inputs) -> None:
         """Passes over the interferer's station, the most degraded first."""
         table = self.stats_interf_table
@@ -3335,14 +3357,17 @@ class LinkBudgetApp:
                    "Check, then Compute Statistics.")
             return
         self.stats_interf_hint_var.set(
-            f"{len(log)} passes over {inputs['interference'][0]}, the most degraded first (click a heading to sort). "
+            f"{len(log)} passes over {inputs['interference'][0]}, the most degraded first (click a heading to sort, "
+            "double-click a pass for its 3D Beam View). "
             "Usable: margin ≥ the required margin; 'without' adds back the C/N0 loss of the interference.")
         ordered = sorted(log, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
+        self._interference_records = {}
         for i, p in enumerate(ordered):
             tags = ["evenrow" if i % 2 == 0 else "oddrow"]
             if p.lost_min > 0:
                 tags.append("warn")
-            table.insert("", "end", tags=tuple(tags), values=(
+            self._interference_records[str(i)] = p
+            table.insert("", "end", iid=str(i), tags=tuple(tags), values=(
                 p.satellite, f"{p.start:%Y-%m-%d %H:%M:%S}", f"{p.end:%H:%M:%S}", f"{p.max_elevation_deg:.1f}",
                 f"{p.min_separation_deg:.1f}", f"{p.max_degradation_db:.1f}", f"{p.usable_without_min:.1f}",
                 f"{p.usable_with_min:.1f}", f"{p.lost_min:.1f}",
@@ -4519,29 +4544,39 @@ class LinkBudgetApp:
         except (ValueError, TypeError):
             return 2.0
 
-    def show_beam_3d(self) -> None:
-        """The selected pass in 3D around the station, the antenna beam following the satellite, the interferer."""
+    def show_beam_3d(self, seen=None, step_s=None, pass_label=None, satellite_name=None) -> None:
+        """The selected pass in 3D around the station, the antenna beam following the satellite, the interferer.
+
+        Without arguments: the pass selected in the contact table. Otherwise ``seen`` holds the samples of a
+        pass ("Time (UTC)", "Azimuth (°)", "Elevation (°)") every ``step_s`` seconds, e.g. from the
+        Interference table of the statistics, named ``pass_label`` and ``satellite_name``.
+        """
 
         from matplotlib.widgets import CheckButtons, Slider
 
-        windows = getattr(self, "contact_windows", []) or []
-        selection = self.contact_listbox.curselection() if windows else ()
-        df = self.df_all
-        if not selection or df.empty or "Azimuth (°)" not in df.columns:
-            messagebox.showinfo("3D Beam View", "Run the analysis and select a pass first.")
-            return
+        if seen is None:
+            windows = getattr(self, "contact_windows", []) or []
+            selection = self.contact_listbox.curselection() if windows else ()
+            df = self.df_all
+            if not selection or df.empty or "Azimuth (°)" not in df.columns:
+                messagebox.showinfo("3D Beam View", "Run the analysis and select a pass first.")
+                return
+            index = selection[0]
+            start, end, _direction = windows[index]
+            rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
+            if "Visible" in df.columns and (rows & df["Visible"]).any():
+                rows &= df["Visible"]
+            seen = df.loc[rows]
+            step_s = float(self._step_s)
+            pass_label = f"pass {index + 1}"
+        else:
+            start, end = seen["Time (UTC)"].iloc[0], seen["Time (UTC)"].iloc[-1]
+            step_s = float(step_s)
         try:
             interferer = self._interferer()
         except ValueError as exc:
             messagebox.showerror("3D Beam View", str(exc))
             return
-        index = selection[0]
-        start, end, _direction = windows[index]
-        rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
-        if "Visible" in df.columns and (rows & df["Visible"]).any():
-            rows &= df["Visible"]
-        seen = df.loc[rows]
-        step_s = float(self._step_s)
         per_step = max(1, int(round(step_s)))  # about one point a second
         az, el, position = calculations.resample_pass(
             seen["Azimuth (°)"].to_numpy(dtype=float), seen["Elevation (°)"].to_numpy(dtype=float), per_step)
@@ -4578,9 +4613,9 @@ class LinkBudgetApp:
             return "side lobes" if angle < 48.0 else "back (-10 dBi)"
 
         popup = tk.Toplevel(self.root)
-        popup.title(f"3D Beam View – {getattr(self, '_analysed_owner', '') or 'satellite'} over {name}, pass {index + 1}")
+        satellite_name = satellite_name or getattr(self, "_analysed_owner", "") or "satellite"
+        popup.title(f"3D Beam View – {satellite_name} over {name}, {pass_label}")
         popup.geometry("1150x820")
-        satellite_name = getattr(self, "_analysed_owner", "") or "satellite"
 
         def _header_text() -> str:
             if antenna["model"] == "aperture":
@@ -4588,7 +4623,7 @@ class LinkBudgetApp:
                         "the far lobes of a real dish are higher).")
             else:
                 note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
-            return (f"{satellite_name} over {name}, pass {index + 1} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
+            return (f"{satellite_name} over {name}, {pass_label} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
                     f"antenna beam (half-angle {half_width:.2f}°). Gmax {antenna['peak']:.1f} dBi "
                     f"({antenna['source']}).{note}")
 

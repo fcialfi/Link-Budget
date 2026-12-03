@@ -756,6 +756,9 @@ class InterferencePass:
     usable_with_min: float
     min_margin_without_db: float
     min_margin_with_db: float
+    # The pointing during the pass, every step from ``start`` (for a 3D view); None when not kept.
+    azimuth_deg: Optional[np.ndarray] = None
+    elevation_deg: Optional[np.ndarray] = None
 
     @property
     def lost_min(self) -> float:
@@ -773,6 +776,7 @@ def interference_passes(
     degradation_db,
     separation_deg,
     min_margin_db: float = 0.0,
+    azimuth_deg=None,
 ) -> list[InterferencePass]:
     """The passes of one day of samples, with the minutes usable with and without the interference.
 
@@ -804,5 +808,7 @@ def interference_passes(
             float(np.sum(np.nan_to_num(margin[rows], nan=-np.inf) >= min_margin_db) * minutes),
             float(np.nanmin(clean[rows])),
             float(np.nanmin(margin[rows])),
+            None if azimuth_deg is None else np.asarray(azimuth_deg, dtype=float)[rows].copy(),
+            elevation[rows].copy(),
         ))
     return passes
