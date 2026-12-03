@@ -786,6 +786,57 @@ def ground_antenna_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: floa
     return np.where(theta < beamwidth, main, np.minimum(np.maximum(main, side), peak_gain_dbi))
 
 
+def s465_phi_min_deg(diameter_m: float, freq_ghz: float) -> float:
+    """φmin of ITU-R S.465-6 (deg): where its side-lobe envelope starts.
+
+    max(1°, 100 λ/D) for D/λ ≥ 50; max(2°, 114 (D/λ)^-1.09) for D/λ < 50.
+    """
+    d_over_lambda = diameter_m / (_SPEED_OF_LIGHT / (freq_ghz * 1e9))
+    if d_over_lambda >= 50.0:
+        return max(1.0, 100.0 / d_over_lambda)
+    return max(2.0, 114.0 * d_over_lambda ** -1.09)
+
+
+def dish_peak_gain_dbi(diameter_m: float, freq_ghz: float, efficiency: float = 0.6) -> float:
+    """Peak gain (dBi) of a parabolic dish: 10 log10(η (π D / λ)²)."""
+    wavelength = _SPEED_OF_LIGHT / (freq_ghz * 1e9)
+    return float(10.0 * np.log10(efficiency * (np.pi * diameter_m / wavelength) ** 2))
+
+
+def s465_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_ghz: float) -> np.ndarray:
+    """Ground station antenna gain (dBi) ``off_axis_deg`` from the axis, with the ITU-R S.465-6 side lobes.
+
+    Side lobes (S.465-6): 32 - 25 log10(φ) dBi for φmin ≤ φ < 48°, -10 dBi from 48° to 180°
+    (:func:`s465_phi_min_deg`). S.465 gives no main lobe: it is the parabola of RR Appendix 8,
+    Gmax - 2.5e-3 (D/λ φ)², down to where it meets the envelope, which is held at its φmin value
+    between the two. S.465 is an envelope of the side-lobe peaks (no nulls between lobes), for
+    coordination; Recommendation range 2-31 GHz.
+    """
+    phi = np.abs(np.asarray(off_axis_deg, dtype=float))
+    d_over_lambda = diameter_m / (_SPEED_OF_LIGHT / (freq_ghz * 1e9))
+    phi_min = s465_phi_min_deg(diameter_m, freq_ghz)
+    envelope = np.where(phi < 48.0, 32.0 - 25.0 * np.log10(np.maximum(phi, phi_min)), -10.0)
+    main = peak_gain_dbi - 2.5e-3 * (d_over_lambda * phi) ** 2
+    return np.minimum(np.maximum(main, envelope), peak_gain_dbi)
+
+
+def s465_main_lobe_edge_deg(peak_gain_dbi: float, diameter_m: float, freq_ghz: float) -> float:
+    """Off-axis angle (deg) where the main lobe of :func:`s465_gain_dbi` meets the side-lobe envelope."""
+    d_over_lambda = diameter_m / (_SPEED_OF_LIGHT / (freq_ghz * 1e9))
+    phi_min = s465_phi_min_deg(diameter_m, freq_ghz)
+    plateau = 32.0 - 25.0 * np.log10(phi_min)
+    if plateau >= peak_gain_dbi:
+        return 0.0
+    edge = np.sqrt((peak_gain_dbi - plateau) / 2.5e-3) / d_over_lambda
+    if edge <= phi_min:
+        return float(edge)
+    # The parabola crosses the decreasing part of the envelope: solve numerically.
+    grid = np.linspace(phi_min, 48.0, 4701)
+    main = peak_gain_dbi - 2.5e-3 * (d_over_lambda * grid) ** 2
+    above = np.flatnonzero(main >= 32.0 - 25.0 * np.log10(grid))
+    return float(grid[above[-1]]) if above.size else float(phi_min)
+
+
 def sun_noise_temperature_k(
     separation_deg,
     sun_elevation_deg,
