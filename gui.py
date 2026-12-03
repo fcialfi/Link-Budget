@@ -3771,7 +3771,9 @@ class LinkBudgetApp:
         try:
             station = self._station(gs_name)
             link = self._link_inputs() if self.link_budget_enabled else None
-            analysis = link_core.PassAnalysis((tle1, tle2), station, link, self._min_elevation())
+            interference = self._interference() if link is not None else None
+            analysis = link_core.PassAnalysis((tle1, tle2), station, link, self._min_elevation(),
+                                              interference=interference)
         except ValueError as exc:
             messagebox.showerror("Input Error", str(exc))
             return
@@ -4035,6 +4037,11 @@ class LinkBudgetApp:
                 if closest < 5.0:
                     notes.append(f"☀ Sun {closest:.1f}° from the satellite")
                     tag = tag or "warn"
+            if "Interference (dB)" in df.columns and df.loc[in_contact, "Interference (dB)"].max() >= 0.5:
+                worst = df.loc[in_contact, "Interference (dB)"].idxmax()
+                notes.append(f"⚡ Interference up to {df.at[worst, 'Interference (dB)']:.1f} dB at "
+                             f"{df.at[worst, 'Time (UTC)']:%H:%M:%S}")
+                tag = tag or "warn"
             doppler = "–"
             if "Doppler Rate (Hz/s)" in df.columns:
                 shift = df.loc[in_contact, "Doppler Shift (kHz)"].abs().max()
@@ -4112,6 +4119,36 @@ class LinkBudgetApp:
                 entry.bind(event, lambda _e: self._draw_skyplot(), add="+")
             _add_tooltip(entry, tip)
             self.interferer_entries[key] = entry
+        level = ttk.Frame(frame)
+        level.pack(fill=tk.X, pady=(6, 0))
+        self.interference_var = tk.BooleanVar(value=False)
+        add = ttk.Checkbutton(level, text="Add to DL budget", variable=self.interference_var,
+                              command=self._interference_changed)
+        add.pack(side=tk.LEFT, padx=(0, 14))
+        _add_tooltip(add, "Add the interferer to the downlink noise of the pass analysis (Downlink tab): its level at "
+                          "the antenna, times the ground antenna gain towards it (ITU-R S.465), less the rejection, "
+                          "adds to N0 sample by sample; Eb/N0 and the margin become Eb/(N0+I0).")
+        self.interference_entries = {}
+        for key, label, placeholder, width, tip in (
+            ("i0", "I0 at the antenna [dBm/Hz]", "-147.9", 8,
+             "Expected interference density at the antenna (isotropic, 0 dBi); the ground antenna gain towards "
+             "the interferer (ITU-R S.465) is added sample by sample."),
+            ("rejection", "Rejection [dB]", "0", 6,
+             "Attenuation of the interference before the receiver, e.g. a filter against an out-of-band emitter "
+             "(22 dB for an LTE filter)."),
+            ("n0", "N0 [dBm/Hz]", "k·Tsys", 7,
+             "Noise density at the same point of the chain as the interference (e.g. from the station's link "
+             "budget). Empty: k·Tsys of the station at each elevation, at the antenna input like the G/T."),
+        ):
+            ttk.Label(level, text=label).pack(side=tk.LEFT, padx=(0, 4))
+            entry = _PlaceholderEntry(level, placeholder, width=width)
+            entry.pack(side=tk.LEFT, padx=(0, 12))
+            entry.bind("<Return>", lambda _e: self._interference_changed(), add="+")
+            _add_tooltip(entry, tip)
+            self.interference_entries[key] = entry
+        self.interference_level_var = tk.StringVar(value="")
+        ttk.Label(frame, textvariable=self.interference_level_var, foreground=PALETTE["text_muted"],
+                  wraplength=760, justify="left").pack(anchor="w")
         self.interferer_result_var = tk.StringVar(
             value="Tick 'Show interferer' and enter its azimuth and elevation seen from the station.")
         self.interferer_result_label = ttk.Label(frame, textvariable=self.interferer_result_var, justify="left",
@@ -4138,6 +4175,41 @@ class LinkBudgetApp:
         if not 0.0 < radius < 90.0:
             raise ValueError("Interferer: the distance must be between 0° and 90°.")
         return az, el, radius
+
+    def _interference(self):
+        """The interferer as a link_core.Interference for the downlink budget; None when not added."""
+
+        if not (self.interferer_var.get() and self.interference_var.get()):
+            self.interference_level_var.set("")
+            return None
+        az, el, _radius = self._interferer()
+        texts = {key: entry.get().strip() for key, entry in self.interference_entries.items()}
+        if not texts["i0"]:
+            raise ValueError("Interference: enter the expected level at the antenna, I0 in dBm/Hz.")
+        try:
+            i0 = float(texts["i0"])
+            rejection = float(texts["rejection"] or 0.0)
+            n0 = float(texts["n0"]) if texts["n0"] else None
+        except ValueError:
+            raise ValueError("Interference: I0, rejection and N0 must be numbers.") from None
+        _diameter, _freq, peak, _source = self._ground_antenna()
+        self.interference_level_var.set(
+            f"Added to the DL budget: I0 at the receiver = {i0:g} dBm/Hz + S.465 gain towards the interferer "
+            f"(Gmax {peak:.1f} dBi) - {rejection:g} dB rejection, against "
+            + (f"N0 {n0:g} dBm/Hz." if n0 is not None else "N0 = k·Tsys of the station."))
+        return link_core.Interference(az, el, i0, peak, rejection, n0)
+
+    def _interference_changed(self) -> None:
+        """Re-run the pass analysis when the interference added to the budget changes."""
+
+        try:
+            self._interference()
+        except ValueError as exc:
+            if self.interference_var.get():
+                messagebox.showerror("Interference", str(exc))
+            return
+        if self.link_budget_enabled and getattr(self, "contact_windows", None):
+            self.run_analysis(keep_selection=True)
 
     def _ground_antenna(self) -> tuple[float, float, float, str]:
         """(diameter m, downlink frequency GHz, peak gain dBi, where the peak gain comes from) of the ground antenna.
@@ -4688,8 +4760,16 @@ class LinkBudgetApp:
              "ITU-R atmospheric attenuation at this elevation."),
             ("Sun Noise (dB)", "Sun [dB]", "Link Budget",
              "G/T degradation from the Sun noise in the ground antenna beam (Sun outage)."),
+            ("Interferer Separation (°)", "Interf. Sep. [°]", "Link Budget",
+             "Angle between the interferer and the antenna axis (the satellite)."),
+            ("GS Gain to Interferer (dBi)", "G→Interf. [dBi]", "Link Budget",
+             "Ground antenna gain towards the interferer, ITU-R S.465."),
+            ("Interference I0 (dBm/Hz)", "I0 [dBm/Hz]", "Link Budget",
+             "Interference density at the receiver: level at 0 dBi + gain towards it - rejection."),
+            ("Interference (dB)", "Interf. [dB]", "Link Budget",
+             "C/N0 degradation from the interference, 10 log(1 + I0/N0)."),
             ("G/T GS (dB/K)", "G/T [dB/K]", "Link Budget",
-             "Ground station G/T at this elevation, with the Sun noise."),
+             "Ground station G/T at this elevation, with the Sun noise and the interference."),
             ("S/C Antenna Gain (dBi)", "S/C Gain [dBi]", "Link Budget",
              "Satellite antenna gain towards the station, from the pattern."),
             ("EIRP (dBW)", "EIRP [dBW]", "Link Budget", "Satellite EIRP towards the station."),

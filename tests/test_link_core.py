@@ -185,3 +185,30 @@ def test_constellation_with_extra_satellites():
     assert [name for name, _ in sats][-2:] == ["TEST 19:30 #3", "TEST 02:00 #1"]
     with pytest.raises(ValueError):
         link_core.constellation_members(dict(orbit, extra_satellites=["19:30"]))
+
+
+def test_interference_degradation_is_the_power_sum():
+    # N0 -173 dBm/Hz and I0 -162.9 dBm/Hz at the receiver: N0+I0 = -162.5, C/N0 down by 10.5 dB.
+    tsys = 10 ** ((-173.0 - 30.0) / 10.0) / link_core.BOLTZMANN_J_K
+    assert float(link_core.interference_degradation_db(-162.9, tsys)) == pytest.approx(10.5, abs=0.05)
+    assert float(link_core.interference_degradation_db(-250.0, tsys)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_interference_lowers_ebno_by_its_degradation(params):
+    link = link_core.link_inputs_from_parameters(dict(params, sun_noise=False))
+    plain = link_core.PassAnalysis(TLE, SVALBARD, link).day(DAY, budget="visible")
+    seen = plain["Visible"]
+    first = plain.loc[seen].iloc[0]
+    jammer = link_core.Interference(az_deg=float(first["Azimuth (°)"]), el_deg=0.0, i0_dbm_hz=-147.9,
+                                    peak_gain_dbi=32.0, rejection_db=22.0)
+    hit = link_core.PassAnalysis(TLE, SVALBARD, link, interference=jammer).day(DAY, budget="visible")
+    assert "Interference (dB)" not in plain and "Interference (dB)" in hit
+    drop = plain.loc[seen, "Eb/No (dB)"] - hit.loc[seen, "Eb/No (dB)"]
+    assert np.allclose(drop, hit.loc[seen, "Interference (dB)"], atol=0.02)
+    # I0 at the receiver = I0 at 0 dBi + S.465 gain towards the interferer - rejection.
+    row = hit.loc[seen].iloc[0]
+    expected_gain = calculations.s465_gain_dbi(row["Interferer Separation (°)"], 32.0, 3.0, link.freq_ghz)
+    assert row["GS Gain to Interferer (dBi)"] == pytest.approx(float(expected_gain), abs=0.05)
+    assert row["Interference I0 (dBm/Hz)"] == pytest.approx(row["GS Gain to Interferer (dBi)"] - 147.9 - 22.0, abs=0.02)
+    # Low in the interferer's direction the degradation is larger than high up.
+    assert hit.loc[seen, "Interference (dB)"].iloc[0] > hit.loc[seen, "Interference (dB)"].min()
