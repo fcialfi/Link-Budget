@@ -2869,6 +2869,39 @@ class LinkBudgetApp:
              "Capacity [MB]", "Downloaded [MB]", "Min Margin [dB]"),
             (135, 65, 150, 95, 100, 95, 105, 120, 115),
         )
+        interf_frame = ttk.LabelFrame(tables, text="Interference (Orbit & Passes → Interferer Check)", padding=6)
+        interf_frame.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+        self.stats_interf_hint_var = tk.StringVar(
+            value="No interferer: tick 'Show interferer' and 'Add to DL budget' in Orbit & Passes → Interferer "
+                  "Check, then Compute Statistics.")
+        ttk.Label(interf_frame, textvariable=self.stats_interf_hint_var, foreground=PALETTE["text_muted"]).pack(
+            anchor="w", pady=(0, 4))
+        self.stats_interf_table = _table(
+            interf_frame,
+            ("Satellite", "Start (UTC)", "End", "Max El [deg]", "Min Sep. [deg]", "Max Degr. [dB]",
+             "Usable w/o [min]", "Usable with [min]", "Lost [min]", "Min Margin w/o / with [dB]"),
+            (130, 140, 70, 90, 100, 105, 115, 120, 80, 170),
+        )
+
+        def _sort_interference(column, table=self.stats_interf_table):
+            rows = [(table.set(iid, column), iid) for iid in table.get_children()]
+
+            def _key(item):
+                text = item[0].split(" / ")[-1]
+                try:
+                    return (0, float(text))
+                except ValueError:
+                    return (1, text)
+
+            descending = getattr(table, "_sorted", None) != (column, True)
+            rows.sort(key=_key, reverse=descending)
+            for k, (_value, iid) in enumerate(rows):
+                table.move(iid, "", k)
+            table._sorted = (column, descending)
+
+        for column in self.stats_interf_table["columns"]:
+            self.stats_interf_table.heading(column, command=lambda c=column: _sort_interference(c))
+        self.stats_interf_table.bind("<Double-1>", lambda _e: self._interference_pass_3d())
         self.stats_result = None
 
     def _clear_statistics(self, message: str) -> None:
@@ -2878,7 +2911,8 @@ class LinkBudgetApp:
             return
         self.stats_result = None
         self.stats_inputs = None
-        for table in (self.stats_station_table, self.stats_sat_table, self.stats_day_table, self.stats_pass_table):
+        for table in (self.stats_station_table, self.stats_sat_table, self.stats_day_table, self.stats_pass_table,
+                      self.stats_interf_table):
             table.delete(*table.get_children())
         for widget in self.stats_plot_frame.winfo_children():
             widget.destroy()
@@ -2965,6 +2999,16 @@ class LinkBudgetApp:
             return inputs
 
         link = self._link_inputs()
+        # The interferer of Interferer Check is seen from the station of the Orbit & Passes tab.
+        interference = self._interference()
+        inputs["interference"] = None
+        inputs["sat_label"] = self.current_sat.name if self.current_sat else "SAT"
+        if interference is not None:
+            if self.gs_var.get() in names:
+                inputs["interference"] = (self.gs_var.get(), interference)
+            else:
+                inputs["interference_note"] = (
+                    f"The interferer (seen from {self.gs_var.get()}) is not applied: that station is not selected.")
         provider = self._static_lb_loss_providers.get(calculations.FIXED_LINK_BUDGET_SECTIONS["downlink"])
         static_values = provider() if provider else {}
         required_ebno = _number(self.stats_ebno_var, "Required Eb/No [dB]")
@@ -3030,11 +3074,15 @@ class LinkBudgetApp:
         """
 
         satellites = inputs["constellation"] or [("SAT", inputs["tle"])]
+        interfered, interference = inputs.get("interference") or (None, None)
         analyses = {
-            name: [link_core.PassAnalysis(tle, station, inputs["link"], inputs["min_el"]) for station in inputs["stations"]]
+            name: [link_core.PassAnalysis(tle, station, inputs["link"], inputs["min_el"],
+                                          interference=interference if station.name == interfered else None)
+                   for station in inputs["stations"]]
             for name, tle in satellites
         }
         budget = inputs["budget"]
+        log = inputs.setdefault("interference_log", [])
 
         def day_samples(day_start):
             result = {}
@@ -3045,6 +3093,15 @@ class LinkBudgetApp:
                     margin = None
                     if budget:
                         margin = frame["Eb/No (dB)"].to_numpy(dtype=float) - budget["required_ebno"]
+                        if analysis.interference is not None and "Interference (dB)" in frame:
+                            log.extend(pass_statistics.interference_passes(
+                                inputs.get("sat_label", "SAT") if name == "SAT" else name, analysis.station.name,
+                                day_start, analysis.step_s, frame["Elevation (°)"].to_numpy(dtype=float),
+                                frame["Visible"].to_numpy(dtype=bool), margin,
+                                frame["Interference (dB)"].to_numpy(dtype=float),
+                                frame["Interferer Separation (°)"].to_numpy(dtype=float),
+                                budget["required_margin"], frame["Azimuth (°)"].to_numpy(dtype=float),
+                            ))
                     result[name][analysis.station.name] = pass_statistics.DaySamples(
                         day_start,
                         frame["Elevation (°)"].to_numpy(dtype=float),
@@ -3176,6 +3233,9 @@ class LinkBudgetApp:
                 text += "    ✓ no data lost"
             return text
 
+        interference_lines = self._interference_summary(inputs)
+        self._fill_interference_table(inputs)
+
         if constellation:
             lines = [
                 f"{s['satellites']} satellites, {s['stations']} stations: served {s['served_min_per_day']:.1f} "
@@ -3195,7 +3255,7 @@ class LinkBudgetApp:
                     lines.append(_memory_line())
             else:
                 lines.append("Enter the on-board data rates for the memory, the volume and the latency.")
-            self.stats_summary_var.set("\n".join(lines))
+            self.stats_summary_var.set("\n".join(lines + interference_lines))
             self._fill_statistics_tables(result, _fmt)
             self._draw_statistics_plot(result, budget)
             return
@@ -3235,9 +3295,83 @@ class LinkBudgetApp:
                     "Downloaded = capacity (no on-board data given: enter the instrument, HKTM and other data "
                     "rates for the memory, the actual volume and the latency)."
                 )
-        self.stats_summary_var.set("\n".join(lines))
+        self.stats_summary_var.set("\n".join(lines + interference_lines))
         self._fill_statistics_tables(result, _fmt)
         self._draw_statistics_plot(result, budget)
+
+    @staticmethod
+    def _interference_summary(inputs) -> list[str]:
+        """Summary lines on the interferer of the statistics: minutes usable with and without it."""
+        if inputs.get("interference_note"):
+            return [inputs["interference_note"]]
+        if not inputs.get("interference"):
+            return []
+        station, it = inputs["interference"]
+        log = inputs.get("interference_log") or []
+        days = max(1, inputs["days"])
+        without = sum(p.usable_without_min for p in log)
+        with_it = sum(p.usable_with_min for p in log)
+        lost = without - with_it
+        hit = [p for p in log if p.lost_min > 0]
+        worst = max(log, key=lambda p: (p.lost_min, p.max_degradation_db), default=None)
+        text = (f"Interferer at {station} (Az {it.az_deg:g}°, El {it.el_deg:g}°, I0 {it.i0_dbm_hz:g} dBm/Hz): "
+                f"usable there {without / days:.1f} → {with_it / days:.1f} min/day without → with it "
+                f"(−{lost / days:.1f} min/day"
+                + (f", {100 * lost / without:.1f} %" if without else "") + f"); {len(hit)} of {len(log)} passes "
+                "lose usable minutes")
+        if worst is not None and worst.max_degradation_db > 0:
+            text += (f"; worst {worst.start:%Y-%m-%d %H:%M} {worst.satellite}: up to "
+                     f"{worst.max_degradation_db:.1f} dB, {worst.lost_min:.1f} min lost")
+        return [text]
+
+    def _interference_pass_3d(self) -> None:
+        """3D Beam View of the pass double-clicked in the Interference table of the statistics."""
+        table = self.stats_interf_table
+        selection = table.selection()
+        inputs = getattr(self, "stats_inputs", None) or {}
+        records = getattr(self, "_interference_records", {})
+        if not selection or selection[0] not in records:
+            return
+        record = records[selection[0]]
+        if record.azimuth_deg is None:
+            return
+        if self.gs_var.get() != record.station:
+            messagebox.showinfo("3D Beam View", f"Select {record.station} in Orbit & Passes (the station of the "
+                                                "interferer) to see this pass in 3D.")
+            return
+        step_s = float(inputs.get("step_s") or link_core.STEP_S)
+        times = [record.start + timedelta(seconds=k * step_s) for k in range(len(record.azimuth_deg))]
+        seen = pd.DataFrame({"Time (UTC)": times, "Azimuth (°)": record.azimuth_deg,
+                             "Elevation (°)": record.elevation_deg})
+        self.show_beam_3d(seen, step_s, f"{record.start:%Y-%m-%d}", record.satellite)
+
+    def _fill_interference_table(self, inputs) -> None:
+        """Passes over the interferer's station, the most degraded first."""
+        table = self.stats_interf_table
+        table.delete(*table.get_children())
+        log = inputs.get("interference_log") or []
+        if not inputs.get("interference"):
+            self.stats_interf_hint_var.set(
+                inputs.get("interference_note")
+                or "No interferer: tick 'Show interferer' and 'Add to DL budget' in Orbit & Passes → Interferer "
+                   "Check, then Compute Statistics.")
+            return
+        self.stats_interf_hint_var.set(
+            f"{len(log)} passes over {inputs['interference'][0]}, the most degraded first (click a heading to sort, "
+            "double-click a pass for its 3D Beam View). "
+            "Usable: margin ≥ the required margin; 'without' adds back the C/N0 loss of the interference.")
+        ordered = sorted(log, key=lambda p: (p.max_degradation_db, p.lost_min), reverse=True)
+        self._interference_records = {}
+        for i, p in enumerate(ordered):
+            tags = ["evenrow" if i % 2 == 0 else "oddrow"]
+            if p.lost_min > 0:
+                tags.append("warn")
+            self._interference_records[str(i)] = p
+            table.insert("", "end", iid=str(i), tags=tuple(tags), values=(
+                p.satellite, f"{p.start:%Y-%m-%d %H:%M:%S}", f"{p.end:%H:%M:%S}", f"{p.max_elevation_deg:.1f}",
+                f"{p.min_separation_deg:.1f}", f"{p.max_degradation_db:.1f}", f"{p.usable_without_min:.1f}",
+                f"{p.usable_with_min:.1f}", f"{p.lost_min:.1f}",
+                f"{p.min_margin_without_db:.1f} / {p.min_margin_with_db:.1f}"))
 
     def _fill_statistics_tables(self, result, _fmt) -> None:
         for table in (self.stats_station_table, self.stats_sat_table):
@@ -3744,6 +3878,20 @@ class LinkBudgetApp:
                 for p in result.passes:
                     writer.writerow([p.start.isoformat(), p.end.isoformat(), p.stations, p.max_elevation_deg,
                                      p.contact_min, p.usable_min, p.capacity_mb, p.downloaded_mb, p.min_margin_db])
+                inputs = getattr(self, "stats_inputs", None) or {}
+                if inputs.get("interference"):
+                    writer.writerow([])
+                    writer.writerow(self._interference_summary(inputs))
+                    writer.writerow(["Satellite", "Station", "Start (UTC)", "End (UTC)", "Max El [deg]",
+                                     "Min Separation [deg]", "Max Degradation [dB]", "Usable without [min]",
+                                     "Usable with [min]", "Lost [min]", "Min Margin without [dB]",
+                                     "Min Margin with [dB]"])
+                    for p in sorted(inputs.get("interference_log") or [], key=lambda p: p.start):
+                        writer.writerow([p.satellite, p.station, p.start.isoformat(), p.end.isoformat(),
+                                         round(p.max_elevation_deg, 2), round(p.min_separation_deg, 2),
+                                         round(p.max_degradation_db, 2), p.usable_without_min, p.usable_with_min,
+                                         p.lost_min, round(p.min_margin_without_db, 2),
+                                         round(p.min_margin_with_db, 2)])
         except OSError as exc:
             messagebox.showerror("Export Statistics", f"Could not write the file: {exc}")
             return
@@ -4341,11 +4489,13 @@ class LinkBudgetApp:
     def _toggle_interference_here(self) -> None:
         """'Interferer in the budget' of the Downlink tab: also shows the interferer when turned on."""
         if self.interference_var.get():
+            shown = self.interferer_var.get()
             self.interferer_var.set(True)
             try:
                 self._interference()
             except ValueError as exc:
                 self.interference_var.set(False)
+                self.interferer_var.set(shown)
                 messagebox.showerror("Interference", f"{exc}\n\nEnter it in Orbit & Passes → Interferer Check.")
                 return
             self._draw_skyplot()
@@ -4394,29 +4544,39 @@ class LinkBudgetApp:
         except (ValueError, TypeError):
             return 2.0
 
-    def show_beam_3d(self) -> None:
-        """The selected pass in 3D around the station, the antenna beam following the satellite, the interferer."""
+    def show_beam_3d(self, seen=None, step_s=None, pass_label=None, satellite_name=None) -> None:
+        """The selected pass in 3D around the station, the antenna beam following the satellite, the interferer.
+
+        Without arguments: the pass selected in the contact table. Otherwise ``seen`` holds the samples of a
+        pass ("Time (UTC)", "Azimuth (°)", "Elevation (°)") every ``step_s`` seconds, e.g. from the
+        Interference table of the statistics, named ``pass_label`` and ``satellite_name``.
+        """
 
         from matplotlib.widgets import CheckButtons, Slider
 
-        windows = getattr(self, "contact_windows", []) or []
-        selection = self.contact_listbox.curselection() if windows else ()
-        df = self.df_all
-        if not selection or df.empty or "Azimuth (°)" not in df.columns:
-            messagebox.showinfo("3D Beam View", "Run the analysis and select a pass first.")
-            return
+        if seen is None:
+            windows = getattr(self, "contact_windows", []) or []
+            selection = self.contact_listbox.curselection() if windows else ()
+            df = self.df_all
+            if not selection or df.empty or "Azimuth (°)" not in df.columns:
+                messagebox.showinfo("3D Beam View", "Run the analysis and select a pass first.")
+                return
+            index = selection[0]
+            start, end, _direction = windows[index]
+            rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
+            if "Visible" in df.columns and (rows & df["Visible"]).any():
+                rows &= df["Visible"]
+            seen = df.loc[rows]
+            step_s = float(self._step_s)
+            pass_label = f"pass {index + 1}"
+        else:
+            start, end = seen["Time (UTC)"].iloc[0], seen["Time (UTC)"].iloc[-1]
+            step_s = float(step_s)
         try:
             interferer = self._interferer()
         except ValueError as exc:
             messagebox.showerror("3D Beam View", str(exc))
             return
-        index = selection[0]
-        start, end, _direction = windows[index]
-        rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
-        if "Visible" in df.columns and (rows & df["Visible"]).any():
-            rows &= df["Visible"]
-        seen = df.loc[rows]
-        step_s = float(self._step_s)
         per_step = max(1, int(round(step_s)))  # about one point a second
         az, el, position = calculations.resample_pass(
             seen["Azimuth (°)"].to_numpy(dtype=float), seen["Elevation (°)"].to_numpy(dtype=float), per_step)
@@ -4453,9 +4613,9 @@ class LinkBudgetApp:
             return "side lobes" if angle < 48.0 else "back (-10 dBi)"
 
         popup = tk.Toplevel(self.root)
-        popup.title(f"3D Beam View – {getattr(self, '_analysed_owner', '') or 'satellite'} over {name}, pass {index + 1}")
+        satellite_name = satellite_name or getattr(self, "_analysed_owner", "") or "satellite"
+        popup.title(f"3D Beam View – {satellite_name} over {name}, {pass_label}")
         popup.geometry("1150x820")
-        satellite_name = getattr(self, "_analysed_owner", "") or "satellite"
 
         def _header_text() -> str:
             if antenna["model"] == "aperture":
@@ -4463,7 +4623,7 @@ class LinkBudgetApp:
                         "the far lobes of a real dish are higher).")
             else:
                 note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
-            return (f"{satellite_name} over {name}, pass {index + 1} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
+            return (f"{satellite_name} over {name}, {pass_label} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
                     f"antenna beam (half-angle {half_width:.2f}°). Gmax {antenna['peak']:.1f} dBi "
                     f"({antenna['source']}).{note}")
 
@@ -4597,6 +4757,7 @@ class LinkBudgetApp:
             header.config(text=_header_text())
             _draw_inset()
             _update()
+            self._pattern_changed()  # the interference in the DL budget uses the same Gmax
 
         gmax_entry.bind("<Return>", _apply_gmax)
         ttk.Label(gain_row, text="Pattern").pack(side=tk.LEFT, padx=(24, 6))
