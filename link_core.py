@@ -127,6 +127,11 @@ class Interference:
     peak_gain_dbi: float
     rejection_db: float = 0.0
     n0_dbm_hz: Optional[float] = None
+    # Polarisation mismatch between the interferer and the station antenna (e.g. 3 dB for a linear
+    # emitter into a circular antenna), off I0 everywhere or, with main_lobe_only, only within the main
+    # lobe (in the side lobes the polarisation of a dish is not controlled).
+    polarisation_loss_db: float = 0.0
+    polarisation_main_lobe_only: bool = False
 
 
 def interference_degradation_db(i0_rx_dbm_hz, tsys_k) -> np.ndarray:
@@ -355,7 +360,10 @@ class PassAnalysis:
         if it is not None:
             text += (
                 f"\nInterferer Az {it.az_deg:g}°, El {it.el_deg:g}°: I0 {it.i0_dbm_hz:g} dBm/Hz at 0 dBi"
-                f"\n  + S.465 gain (Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection, "
+                f"\n  + S.465 gain (Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection"
+                + (f" - {it.polarisation_loss_db:g} dB polarisation"
+                   + (" (main lobe)" if it.polarisation_main_lobe_only else "") if it.polarisation_loss_db else "")
+                + ", "
                 + (f"N0 {it.n0_dbm_hz:g} dBm/Hz" if it.n0_dbm_hz is not None else "N0 = k·Gmax/(G/T)")
             )
         if self._sun_applies():
@@ -438,7 +446,11 @@ class PassAnalysis:
             separation = calculations.angular_separation_deg(elevation, np.asarray(azimuth, dtype=float),
                                                              it.el_deg, it.az_deg)
             gain = calculations.s465_gain_dbi(separation, it.peak_gain_dbi, st.d_gs, link.freq_ghz)
-            i0_rx = it.i0_dbm_hz + gain - it.rejection_db
+            polarisation = np.full_like(separation, it.polarisation_loss_db)
+            if it.polarisation_main_lobe_only:
+                edge = calculations.s465_main_lobe_edge_deg(it.peak_gain_dbi, st.d_gs, link.freq_ghz)
+                polarisation = np.where(separation < edge, polarisation, 0.0)
+            i0_rx = it.i0_dbm_hz + gain - it.rejection_db - polarisation
             if it.n0_dbm_hz is not None:
                 tsys = np.full_like(elevation, 10 ** ((it.n0_dbm_hz - 30.0) / 10.0) / BOLTZMANN_J_K)
             else:
