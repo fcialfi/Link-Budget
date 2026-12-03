@@ -249,6 +249,7 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from matplotlib.dates import MinuteLocator
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
 # Plots in the MATLAB style: white axes with a full box, light solid grid,
 # bold titles and MATLAB's line colours.
@@ -702,6 +703,21 @@ def _stop_for_invalid_license(status) -> None:
     )
     root.destroy()
     raise SystemExit(1)
+
+
+def _style_skyplot_axes(ax) -> None:
+    """Polar axes of a sky plot: North up, azimuth clockwise, elevation 90° at the centre, 0° at the edge."""
+
+    ax.set_theta_zero_location("N")
+    ax.set_theta_direction(-1)
+    ax.set_ylim(0.0, 90.0)
+    ax.set_yticks([30.0, 60.0, 90.0])
+    ax.set_yticklabels(["60°", "30°", "0°"], fontsize=6)
+    ax.set_rlabel_position(135)
+    ax.set_xticks(np.radians(np.arange(0, 360, 45)))
+    ax.set_xticklabels(["N", "NE", "E", "SE", "S", "SW", "W", "NW"], fontsize=7)
+    ax.tick_params(pad=1)
+    ax.grid(True, linewidth=0.5)
 
 
 def _compass(azimuth_deg: float) -> str:
@@ -2039,6 +2055,7 @@ class LinkBudgetApp:
             self.clear_uplink_table()
             self.contact_listbox.delete(0, tk.END)
             self.selected_pass_var.set(NO_PASS_SELECTED)
+            self._draw_skyplot()
 
     def set_uplink_budget_stale(self):
         """Mark the uplink-only link budget as stale."""
@@ -3832,6 +3849,112 @@ class LinkBudgetApp:
                       {"A": "Asc.", "D": "Desc."}.get(pass_direction, pass_direction), f"{minutes:.1f}",
                       f"{max_elevation:.1f}", azimuth, doppler, simultaneous)
             self.contact_listbox.insert(tk.END, values, text, tag, "\n".join(notes))
+        self._draw_skyplot()
+
+    # ------------------------------------------------------------------
+    # Sky plot (polar azimuth / elevation) next to the contact table
+    # ------------------------------------------------------------------
+
+    def _build_skyplot(self, master) -> None:
+        """Small polar plot of the passes of the day, with a button to save it."""
+
+        box = ttk.Frame(master)
+        box.pack(side=tk.LEFT, anchor="n", padx=(10, 0))
+        self.skyplot_fig = Figure(figsize=(2.6, 2.8), dpi=90)
+        self.skyplot_canvas = FigureCanvasTkAgg(self.skyplot_fig, master=box)
+        widget = self.skyplot_canvas.get_tk_widget()
+        widget.pack()
+        _add_tooltip(
+            widget,
+            "Sky plot of the station: azimuth around (North up, clockwise), elevation from the edge (0°) to the "
+            "centre (90°). Grey: the other passes of the day; blue: the selected pass (o start, ▲ end). Shaded: "
+            "below the minimum elevation or the horizon mask.",
+        )
+        ttk.Button(box, text="Save Sky Plot...", command=self.save_skyplot).pack(pady=(2, 0))
+        self._draw_skyplot()
+
+    def _draw_skyplot(self) -> None:
+        """Draw the passes of the day on the sky plot, the selected one highlighted."""
+
+        fig = getattr(self, "skyplot_fig", None)
+        if fig is None:
+            return
+        fig.clear()
+        ax = fig.add_subplot(projection="polar")
+        _style_skyplot_axes(ax)
+        name = self.gs_var.get()
+        try:
+            _path, mask = self._station_mask(name)
+            min_el = self._min_elevation()
+        except Exception:
+            mask, min_el = None, None
+        if min_el is not None:
+            azimuth = np.arange(0.0, 360.5, 1.0)
+            required = np.clip(np.maximum(min_el, calculations.mask_elevation_deg(azimuth, mask)), 0.0, 90.0)
+            ax.fill_between(np.radians(azimuth), 90.0 - required, 90.0, color="#9A9A9A", alpha=0.3, linewidth=0)
+
+        df = self.df_all
+        windows = getattr(self, "contact_windows", []) or []
+        selection = self.contact_listbox.curselection() if windows else ()
+        selected = selection[0] if selection and selection[0] < len(windows) else None
+        title = name
+        if not df.empty and "Azimuth (°)" in df.columns:
+            for k, (start, end, _direction) in enumerate(windows):
+                mask_rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
+                if "Visible" in df.columns and (mask_rows & df["Visible"]).any():
+                    mask_rows &= df["Visible"]
+                seen = df.loc[mask_rows]
+                if seen.empty:
+                    continue
+                theta = np.unwrap(np.radians(seen["Azimuth (°)"].to_numpy(dtype=float)))
+                radius = 90.0 - seen["Elevation (°)"].to_numpy(dtype=float)
+                if k == selected:
+                    continue
+                ax.plot(theta, radius, color="#B0B0B0", linewidth=0.8)
+            if selected is not None:
+                start, end, _direction = windows[selected]
+                mask_rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
+                if "Visible" in df.columns and (mask_rows & df["Visible"]).any():
+                    mask_rows &= df["Visible"]
+                seen = df.loc[mask_rows]
+                theta = np.unwrap(np.radians(seen["Azimuth (°)"].to_numpy(dtype=float)))
+                elevation = seen["Elevation (°)"].to_numpy(dtype=float)
+                color = MATLAB_COLORS["blue"]
+                ax.plot(theta, 90.0 - elevation, color=color, linewidth=1.8)
+                ax.plot(theta[0], 90.0 - elevation[0], "o", color=color, markersize=4)
+                ax.plot(theta[-1], 90.0 - elevation[-1], "^", color=color, markersize=5)
+                top = int(np.argmax(elevation))
+                ax.plot(theta[top], 90.0 - elevation[top], ".", color=MATLAB_COLORS["orange"], markersize=6)
+                title = f"{name} · pass {selected + 1} · {start:%H:%M}–{end:%H:%M}"
+            try:
+                title += f"\n{df['Time (UTC)'].iloc[0]:%Y-%m-%d}"
+            except (ValueError, AttributeError):
+                pass
+        ax.set_title(title, fontsize=7, pad=12)
+        fig.subplots_adjust(left=0.1, right=0.9, top=0.76, bottom=0.08)
+        self.skyplot_canvas.draw_idle()
+
+    def save_skyplot(self) -> None:
+        """Save the sky plot as PNG, PDF or SVG."""
+
+        fig = getattr(self, "skyplot_fig", None)
+        if fig is None:
+            return
+        project = _project_slug(self.project_var.get()) if self.project_var.get().strip() else "passes"
+        selection = self.contact_listbox.curselection()
+        suffix = f"_pass{selection[0] + 1}" if selection else ""
+        path = filedialog.asksaveasfilename(
+            title="Save Sky Plot",
+            defaultextension=".png",
+            initialfile=f"{project}_skyplot{suffix}.png",
+            filetypes=[("PNG Image", "*.png"), ("PDF File", "*.pdf"), ("SVG Image", "*.svg"), ("All Files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            fig.savefig(path, dpi=200, facecolor="white")
+        except Exception as exc:
+            messagebox.showerror("Save Sky Plot", f"Could not save: {exc}")
 
     def on_contact_select(self, event):
         selection = self.contact_listbox.curselection()
@@ -3839,11 +3962,13 @@ class LinkBudgetApp:
             self.clear_plot_and_table()
             self.clear_uplink_table()
             self.selected_pass_var.set(NO_PASS_SELECTED)
+            self._draw_skyplot()
             return
 
         idx = selection[0]
         start, end, _ = self.contact_windows[idx]
         self.selected_pass_var.set(self.contact_listbox.get(idx))
+        self._draw_skyplot()
         if not self.link_budget_enabled:
             return
         mask = (self.df_all["Time (UTC)"] >= start) & (self.df_all["Time (UTC)"] <= end)
@@ -7464,9 +7589,12 @@ class LinkBudgetApp:
         self._analysis = None
         self._step_s = link_core.STEP_S
         # One row per contact; hover a heading for its meaning.
-        self.contact_listbox = _ContactTable(contact_frame, height=6)
-        self.contact_listbox.pack(fill=tk.X, expand=True)
+        table_row = ttk.Frame(contact_frame)
+        table_row.pack(fill=tk.X, expand=True)
+        self.contact_listbox = _ContactTable(table_row, height=6)
+        self.contact_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
         self.contact_listbox.bind("<<ListboxSelect>>", self.on_contact_select)
+        self._build_skyplot(table_row)
 
 
         param_container = ttk.Frame(downlink_tab)
