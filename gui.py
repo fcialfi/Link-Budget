@@ -3793,6 +3793,7 @@ class LinkBudgetApp:
             return
         self.display_contacts(self.contact_windows)
         owner = self.tle_owner_var.get().split(" – ")[0].split(" (NORAD")[0]
+        self._analysed_owner = owner
         self.contact_title_var.set(f"Contact Windows (UTC Time) – {owner} over {self.gs_var.get()}, "
                                    f"{obs_date:%Y-%m-%d}")
         if not self.link_budget_enabled:
@@ -4157,9 +4158,9 @@ class LinkBudgetApp:
             freq = 2.0
         override = getattr(self, "_gmax_override", {}).get(name)
         if override is not None:
-            return diameter, freq, float(override), "set in the 3D Beam View"
+            return diameter, freq, float(override), "set here"
         if name in calculations.GROUND_STATION_GAINS:
-            return diameter, freq, float(calculations.GROUND_STATION_GAINS[name]), "Gmax of the station catalogue"
+            return diameter, freq, float(calculations.GROUND_STATION_GAINS[name]), "station catalogue"
         try:
             link = self._link_inputs()
             station = self._station(name)
@@ -4215,7 +4216,6 @@ class LinkBudgetApp:
             separation = calculations.angular_separation_deg(el, az, interferer[1], interferer[0])
         name = self.gs_var.get()
         diameter, freq, peak_gain, peak_source = self._ground_antenna()
-        phi_min = calculations.s465_phi_min_deg(diameter, freq)
         antenna = {"peak": peak_gain, "source": peak_source}
 
         def _main_edge() -> float:
@@ -4228,20 +4228,15 @@ class LinkBudgetApp:
             return "main lobe" if angle < _main_edge() else "side lobes" if angle < 48.0 else "back (-10 dBi)"
 
         popup = tk.Toplevel(self.root)
-        popup.title(f"3D Beam View – {name}, pass {index + 1}")
+        popup.title(f"3D Beam View – {getattr(self, '_analysed_owner', '') or 'satellite'} over {name}, pass {index + 1}")
         popup.geometry("1150x820")
+        satellite_name = getattr(self, "_analysed_owner", "") or "satellite"
+
         def _header_text() -> str:
-            return (f"Station at the centre (East, North, Up); the dome is the sky, the blue line the pass "
-                    f"{start:%H:%M}–{end:%H:%M} UTC. The cone is the ground antenna beam, half-angle {half_width:.2f}°"
-                    + (" (the 'Within' zone of the interferer)" if interferer is not None
-                       else " (half the 3 dB beamwidth)")
-                    + ". Drag to rotate; move the slider to follow the pass. 'Beam ×5' widens the cone in the "
-                      "drawing only, to see a narrow beam. Right: the ground antenna gain of ITU-R S.465 against the "
-                      f"angle from the beam axis, main lobe (orange, to {_main_edge():.1f}°), side-lobe envelope "
-                      f"32 - 25 log φ (yellow, φmin {phi_min:.2f}° to 48°), -10 dBi beyond (grey); the red dot is "
-                      f"the interferer, moving with the slider. Gmax {antenna['peak']:.1f} dBi ({antenna['source']}). "
-                      "S.465 is an envelope of the side-lobe peaks, for 2–31 GHz"
-                    + (": an approximation at this frequency." if not 2.0 <= freq <= 31.0 else "."))
+            note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
+            return (f"{satellite_name} over {name}, pass {index + 1} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
+                    f"antenna beam (half-angle {half_width:.2f}°). Gmax {antenna['peak']:.1f} dBi "
+                    f"({antenna['source']}).{note}")
 
         header = ttk.Label(popup, text=_header_text(), wraplength=1110, justify="left")
         header.pack(anchor="w", padx=10, pady=(8, 0))
@@ -4337,7 +4332,7 @@ class LinkBudgetApp:
             inset.set_ylim(-15.0, antenna["peak"] + 4.0)
             inset.set_xlabel("Angle from the beam axis φ [°]", fontsize=8)
             inset.set_ylabel("G [dBi]", fontsize=8)
-            inset.set_title(f"Ground antenna, ITU-R S.465\nD {diameter:g} m, {freq:g} GHz, "
+            inset.set_title(f"Ground antenna gain (S.465)\nD {diameter:g} m, {freq:g} GHz, "
                             f"Gmax {antenna['peak']:.1f} dBi", fontsize=8)
             inset.tick_params(labelsize=7)
             inset.grid(True, linewidth=0.4)
@@ -4389,7 +4384,7 @@ class LinkBudgetApp:
                 marks["line"].set_xdata([separation[k], separation[k]])
                 marks["dot"].set_data([separation[k]], [gain])
                 marks["text"].xy = (separation[k], gain)
-                marks["text"].set_text(f"{gain:.1f} dBi")
+                marks["text"].set_text(f"towards interferer\n{gain:.1f} dBi at {separation[k]:.1f}°")
             title.set_text(text)
             title.set_color(red if hit else PALETTE["text"])
             fig.canvas.draw_idle()
