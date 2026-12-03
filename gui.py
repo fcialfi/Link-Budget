@@ -3872,6 +3872,10 @@ class LinkBudgetApp:
             "the zone in red, the closest point of the selected pass marked with its azimuth and elevation.",
         )
         ttk.Button(box, text="Save Sky Plot...", command=self.save_skyplot).pack(pady=(2, 0))
+        beam_button = ttk.Button(box, text="3D Beam View", command=self.show_beam_3d)
+        beam_button.pack(pady=(2, 0))
+        _add_tooltip(beam_button, "The selected pass in 3D around the station: the ground antenna beam following "
+                                  "the satellite (time slider) and, when enabled, the interferer and its zone.")
 
         # Interferer: a fixed direction of the sky (e.g. a terrestrial emitter or a GEO satellite).
         interferer = ttk.Frame(box)
@@ -3919,16 +3923,167 @@ class LinkBudgetApp:
         if not 0.0 <= el <= 90.0:
             raise ValueError("Interferer: the elevation must be between 0° and 90°.")
         if radius is None:
-            name = self.gs_var.get()
-            d_text = self.d_gs_entry.get().strip()
-            try:
-                diameter = calculations.GROUND_STATION_DIAMETERS.get(name) or (float(d_text) if d_text else 3.0)
-                radius = calculations.antenna_beamwidth_3db_deg(float(self.freq_entry.get()), diameter) / 2.0
-            except (ValueError, TypeError):
-                radius = 2.0
+            radius = self._beam_half_width_deg()
         if not 0.0 < radius < 90.0:
             raise ValueError("Interferer: the distance must be between 0° and 90°.")
         return az, el, radius
+
+    def _beam_half_width_deg(self) -> float:
+        """Half the 3 dB beamwidth of the ground antenna (70 λ/D at the downlink frequency); 2° when unknown."""
+
+        name = self.gs_var.get()
+        d_text = self.d_gs_entry.get().strip()
+        try:
+            diameter = calculations.GROUND_STATION_DIAMETERS.get(name) or (float(d_text) if d_text else 3.0)
+            return calculations.antenna_beamwidth_3db_deg(float(self.freq_entry.get()), diameter) / 2.0
+        except (ValueError, TypeError):
+            return 2.0
+
+    def show_beam_3d(self) -> None:
+        """The selected pass in 3D around the station, the antenna beam following the satellite, the interferer."""
+
+        from matplotlib.widgets import CheckButtons, Slider
+
+        windows = getattr(self, "contact_windows", []) or []
+        selection = self.contact_listbox.curselection() if windows else ()
+        df = self.df_all
+        if not selection or df.empty or "Azimuth (°)" not in df.columns:
+            messagebox.showinfo("3D Beam View", "Run the analysis and select a pass first.")
+            return
+        try:
+            interferer = self._interferer()
+        except ValueError as exc:
+            messagebox.showerror("3D Beam View", str(exc))
+            return
+        index = selection[0]
+        start, end, _direction = windows[index]
+        rows = (df["Time (UTC)"] >= start) & (df["Time (UTC)"] <= end)
+        if "Visible" in df.columns and (rows & df["Visible"]).any():
+            rows &= df["Visible"]
+        seen = df.loc[rows]
+        step_s = float(self._step_s)
+        per_step = max(1, int(round(step_s)))  # about one point a second
+        az, el, position = calculations.resample_pass(
+            seen["Azimuth (°)"].to_numpy(dtype=float), seen["Elevation (°)"].to_numpy(dtype=float), per_step)
+        first = pd.Timestamp(seen["Time (UTC)"].iloc[0])
+        track = calculations.enu_unit_vector(az, el)
+        half_width = interferer[2] if interferer is not None else self._beam_half_width_deg()
+        separation = None
+        if interferer is not None:
+            separation = calculations.angular_separation_deg(el, az, interferer[1], interferer[0])
+        name = self.gs_var.get()
+
+        popup = tk.Toplevel(self.root)
+        popup.title(f"3D Beam View – {name}, pass {index + 1}")
+        popup.geometry("900x860")
+        ttk.Label(
+            popup,
+            text=(f"Station at the centre (East, North, Up); the dome is the sky, the blue line the pass "
+                  f"{start:%H:%M}–{end:%H:%M} UTC. The cone is the ground antenna beam, half-angle {half_width:.2f}°"
+                  + (" (the 'Within' zone of the interferer)" if interferer is not None else " (half the 3 dB beamwidth)")
+                  + ". Drag to rotate; move the slider to follow the pass. 'Beam ×5' widens the cone in the "
+                    "drawing only, to see a narrow beam."),
+            wraplength=860, justify="left",
+        ).pack(anchor="w", padx=10, pady=(8, 0))
+        fig = Figure(figsize=(9, 8.2))
+        canvas = FigureCanvasTkAgg(fig, master=popup)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        ax = fig.add_axes([0.0, 0.1, 1.0, 0.84], projection="3d")
+
+        # Sky dome, ground and compass points.
+        u_grid, v_grid = np.mgrid[0:2 * np.pi:37j, 0:np.pi / 2:10j]
+        ax.plot_wireframe(np.cos(u_grid) * np.sin(v_grid), np.sin(u_grid) * np.sin(v_grid), np.cos(v_grid),
+                          color="#C3CAD2", linewidth=0.3)
+        ground = np.linspace(0, 2 * np.pi, 121)
+        ax.plot(np.cos(ground), np.sin(ground), 0 * ground, color="#7F8B97", linewidth=0.8)
+        for label, angle in (("N", 0), ("E", 90), ("S", 180), ("W", 270)):
+            x, y, _z = calculations.enu_unit_vector(angle, 0.0) * 1.12
+            ax.text(x, y, 0, label, fontsize=9, ha="center", va="center", fontweight="bold")
+        try:
+            min_el = self._min_elevation()
+            _path, mask = self._station_mask(name)
+            ring_az = np.arange(0.0, 360.5, 2.0)
+            ring_el = np.maximum(min_el, calculations.mask_elevation_deg(ring_az, mask))
+            ax.plot(*calculations.enu_unit_vector(ring_az, ring_el), color="#9A9A9A", linewidth=0.8, linestyle=":")
+        except Exception:
+            pass
+        ax.plot([0], [0], [0], "^", color="black", markersize=7)
+        ax.text(0, 0, -0.08, name, fontsize=8, ha="center")
+
+        # Pass and interferer.
+        ax.plot(*track, color=MATLAB_COLORS["blue"], linewidth=1.6)
+        red = MATLAB_COLORS["red"]
+        if interferer is not None:
+            i_az, i_el, i_radius = interferer
+            point = calculations.enu_unit_vector(i_az, i_el)
+            ax.plot([0, point[0]], [0, point[1]], [0, point[2]], color=red, linewidth=1.0, linestyle="--")
+            ax.plot([point[0]], [point[1]], [point[2]], "X", color=red, markersize=9)
+            ax.text(point[0], point[1], point[2] + 0.06, f"Interferer\nAz {i_az:.1f}°, El {i_el:.1f}°", color=red,
+                    fontsize=7, ha="center")
+            ax.plot(*calculations.enu_unit_vector(*calculations.sky_circle_deg(i_az, i_el, i_radius)), color=red,
+                    linewidth=0.8)
+            inside = separation <= i_radius
+            if inside.any():
+                ax.plot(*np.where(inside, track, np.nan), color=red, linewidth=2.6)
+        for setter in (ax.set_xlim, ax.set_ylim):
+            setter(-1.05, 1.05)
+        ax.set_zlim(-0.1, 1.05)
+        ax.set_box_aspect((2.1, 2.1, 1.15), zoom=1.45)
+        ax.set_axis_off()
+        ax.view_init(elev=28, azim=-60)
+
+        satellite = ax.plot([], [], [], "o", color=MATLAB_COLORS["blue"], markersize=8)[0]
+        state = {"cone": None, "wide": False}
+        title = ax.set_title("", fontsize=9)
+
+        def _cone(k: int):
+            axis = track[:, k]
+            helper = np.array([0.0, 0.0, 1.0]) if abs(axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            u = np.cross(axis, helper)
+            u /= np.linalg.norm(u)
+            v = np.cross(axis, u)
+            angle = np.radians(min(half_width * (5.0 if state["wide"] else 1.0), 60.0))
+            phi, length = np.meshgrid(np.linspace(0, 2 * np.pi, 33), np.array([0.0, 1.0]))
+            ring = np.cos(angle) * axis[:, None, None] + np.sin(angle) * (
+                np.cos(phi)[None] * u[:, None, None] + np.sin(phi)[None] * v[:, None, None])
+            return ring * length[None]
+
+        def _update(_value=None):
+            k = int(round(slider.val))
+            hit = separation is not None and separation[k] <= half_width
+            color = red if hit else MATLAB_COLORS["orange"]
+            if state["cone"] is not None:
+                state["cone"].remove()
+            x, y, z = _cone(k)
+            state["cone"] = ax.plot_surface(x, y, z, color=color, alpha=0.35, linewidth=0, shade=False)
+            satellite.set_data_3d([track[0, k]], [track[1, k]], [track[2, k]])
+            when = first + pd.Timedelta(seconds=float(position[k]) * step_s)
+            text = f"{when:%Y-%m-%d %H:%M:%S} UTC · beam Az {az[k]:.1f}°, El {el[k]:.1f}°"
+            if separation is not None:
+                text += f" · {separation[k]:.1f}° from the interferer" + ("  ✗ IN THE BEAM ZONE" if hit else "")
+            title.set_text(text)
+            title.set_color(red if hit else PALETTE["text"])
+            fig.canvas.draw_idle()
+
+        slider_ax = fig.add_axes([0.2, 0.04, 0.6, 0.03])
+        slider = Slider(slider_ax, "s", 0, len(az) - 1, valinit=0, valstep=1)
+        slider.valtext.set_visible(False)
+        slider.on_changed(_update)
+        check_ax = fig.add_axes([0.83, 0.025, 0.15, 0.06])
+        check_ax.set_axis_off()
+        checks = CheckButtons(check_ax, ["Beam ×5"], [False])
+
+        def _toggle(_label):
+            state["wide"] = not state["wide"]
+            _update()
+
+        checks.on_clicked(_toggle)
+        if separation is not None:
+            slider.set_val(int(np.argmin(separation)))  # start at the closest approach
+        else:
+            _update()
+        canvas.draw()
+        popup._keep = (fig, slider, checks)  # the widgets must stay referenced to keep working
 
     def _draw_skyplot(self) -> None:
         """Draw the passes of the day on the sky plot, the selected one highlighted."""

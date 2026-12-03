@@ -694,19 +694,34 @@ class InterfererApproach:
         return self.entry is not None
 
 
-def interferer_approach(
-    az_deg, el_deg, interferer_az_deg: float, interferer_el_deg: float, radius_deg: float,
-    samples_per_step: int = 30,
-) -> InterfererApproach:
-    """Separation between the antenna pointing along a pass and an interferer (fixed azimuth / elevation)."""
+def resample_pass(az_deg, el_deg, samples_per_step: int = 30) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(azimuth, elevation, position) of a pass resampled ``samples_per_step`` times finer.
+
+    Azimuth is unwrapped before the linear interpolation, so a pass crossing
+    North is not interpolated the long way round. ``position`` is the
+    fractional index of each point in the original samples.
+    """
     az = np.unwrap(np.radians(np.asarray(az_deg, dtype=float)))
     el = np.asarray(el_deg, dtype=float)
     if el.size == 0:
         raise ValueError("A pass with no samples.")
     position = np.linspace(0.0, el.size - 1, (el.size - 1) * max(1, int(samples_per_step)) + 1)
     index = np.arange(el.size)
-    fine_az = np.degrees(np.interp(position, index, az)) % 360.0
-    fine_el = np.interp(position, index, el)
+    return np.degrees(np.interp(position, index, az)) % 360.0, np.interp(position, index, el), position
+
+
+def enu_unit_vector(az_deg, el_deg) -> np.ndarray:
+    """Unit vectors (East, North, Up) of directions given by azimuth and elevation in degrees, shape (3, n)."""
+    az, el = np.radians(np.asarray(az_deg, dtype=float)), np.radians(np.asarray(el_deg, dtype=float))
+    return np.array([np.cos(el) * np.sin(az), np.cos(el) * np.cos(az), np.sin(el)])
+
+
+def interferer_approach(
+    az_deg, el_deg, interferer_az_deg: float, interferer_el_deg: float, radius_deg: float,
+    samples_per_step: int = 30,
+) -> InterfererApproach:
+    """Separation between the antenna pointing along a pass and an interferer (fixed azimuth / elevation)."""
+    fine_az, fine_el, position = resample_pass(az_deg, el_deg, samples_per_step)
     separation = angular_separation_deg(fine_el, fine_az, interferer_el_deg, interferer_az_deg)
     inside = np.flatnonzero(separation <= radius_deg)
     return InterfererApproach(
