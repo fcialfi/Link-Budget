@@ -106,10 +106,12 @@ def _stations(names: str, params) -> list[link_core.Station]:
     return result
 
 
-def _min_elevation(args, params) -> float:
+def _min_elevation(args, params, statistics: bool = False) -> float:
     if args.min_elevation is not None:
         return args.min_elevation
-    value = (params or {}).get("min_elevation_deg")
+    value = (params or {}).get("statistics_min_elevation_deg") if statistics else None
+    if value is None:
+        value = (params or {}).get("min_elevation_deg")
     return float(value) if value is not None else calculations.MIN_ELEVATION_DEG
 
 
@@ -180,7 +182,8 @@ def cmd_statistics(args) -> None:
             raise SystemExit("--constellation needs a custom-orbit mission (e.g. EPS-Sterna).")
         satellites = link_core.constellation_tles(orbit, link_core.orbit_epoch(orbit, start), _sat.name)
     analyses = {
-        name: [link_core.PassAnalysis(lines, st, link, _min_elevation(args, params)) for st in stations]
+        name: [link_core.PassAnalysis(lines, st, link, _min_elevation(args, params, statistics=True))
+               for st in stations]
         for name, lines in satellites
     }
 
@@ -249,7 +252,7 @@ def main(argv=None) -> None:
     common.add_argument("--mission", required=True, help="mission name in satellites.json, e.g. AWS")
     common.add_argument("--min-elevation", type=float,
                         help="minimum elevation of a contact [deg] (default: min_elevation_deg of the mission "
-                             "parameters, else 5)")
+                             "parameters, for the statistics statistics_min_elevation_deg first; else 5)")
     common.add_argument("--plane", help="LTAN hh:mm of the orbital plane (custom-orbit missions)")
     common.add_argument("--sat", type=int, default=1, help="satellite number in the plane (custom-orbit missions)")
     common.add_argument("-o", "--output", help="CSV file to write")

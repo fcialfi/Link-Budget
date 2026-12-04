@@ -348,3 +348,22 @@ def test_interference_passes_minutes_lost():
     assert first.usable_without_min == 2.0 and first.usable_with_min == 1.0 and first.lost_min == 1.0
     assert first.min_margin_with_db == -2.0 and first.min_margin_without_db == 1.5
     assert second.lost_min == 0.0 and second.max_degradation_db == 0.2
+
+
+def test_merge_split_passes_joins_a_pass_cut_at_midnight():
+    t = datetime.datetime(2026, 12, 3, 23, 55, tzinfo=UTC)
+    midnight = datetime.datetime(2026, 12, 4, tzinfo=UTC)
+    before = ps.InterferencePass("S", "G", t, t + datetime.timedelta(minutes=4, seconds=30), 20.0, 4.0, 10.0,
+                                 4.0, 3.0, 6.0, -1.0, np.zeros(10), np.zeros(10))
+    after = ps.InterferencePass("S", "G", midnight, midnight + datetime.timedelta(minutes=5), 30.0, 3.0, 12.0,
+                                5.0, 2.0, 5.0, -3.0, np.zeros(11), np.zeros(11))
+    later = ps.InterferencePass("S", "G", midnight + datetime.timedelta(hours=2),
+                                midnight + datetime.timedelta(hours=2, minutes=5), 30.0, 3.0, 12.0, 5.0, 2.0,
+                                5.0, -3.0)
+    merged = ps.merge_split_passes([after, later, before], step_s=30)
+    assert len(merged) == 2
+    joined = merged[0]
+    assert (joined.start, joined.end) == (before.start, after.end)
+    assert joined.max_elevation_deg == 30.0 and joined.min_separation_deg == 3.0
+    assert joined.usable_without_min == 9.0 and joined.usable_with_min == 5.0 and joined.lost_min == 4.0
+    assert joined.min_margin_with_db == -3.0 and len(joined.azimuth_deg) == 21

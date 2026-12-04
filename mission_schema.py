@@ -72,6 +72,8 @@ SCHEMA: list[tuple[str, tuple[str, ...], str, str, str, str]] = [
     ("Statistics", ("latency_requirement", "percent"), "Latency requirement, share", "%", "float", ""),
     ("Statistics", ("statistics_stations",), "Ground stations", "", "list", "Network of the statistics."),
     ("Statistics", ("statistics_days",), "Days", "", "int", "Period of the statistics, e.g. the revisit time."),
+    ("Statistics", ("statistics_min_elevation_deg",), "Min elevation", "deg", "float",
+     "Minimum elevation of the statistics; empty: that of Orbit & Passes."),
     ("Interferer", ("interferer", "active"), "Active", "", "bool", "Interferer used when the mission is loaded."),
     ("Interferer", ("interferer", "station"), "Station", "", "str", "Ground station that sees the interferer."),
     ("Interferer", ("interferer", "azimuth_deg"), "Azimuth", "deg", "float", "From the station, from North clockwise."),

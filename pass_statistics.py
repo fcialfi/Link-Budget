@@ -765,6 +765,35 @@ class InterferencePass:
         return self.usable_without_min - self.usable_with_min
 
 
+def merge_split_passes(passes, step_s: float) -> list[InterferencePass]:
+    """Join the pieces of a pass cut at midnight (the samples are computed day by day).
+
+    Two records of the same satellite and station join when the second starts one step after the end of the
+    first; the result is sorted by satellite, station and start.
+    """
+    out: list[InterferencePass] = []
+    for p in sorted(passes, key=lambda p: (p.satellite, p.station, p.start)):
+        last = out[-1] if out else None
+        if (last is not None and last.satellite == p.satellite and last.station == p.station
+                and 0 < (p.start - last.end).total_seconds() <= 1.5 * step_s):
+            joined = lambda a, b: None if a is None or b is None else np.concatenate([a, b])  # noqa: E731
+            out[-1] = InterferencePass(
+                last.satellite, last.station, last.start, p.end,
+                max(last.max_elevation_deg, p.max_elevation_deg),
+                min(last.min_separation_deg, p.min_separation_deg),
+                max(last.max_degradation_db, p.max_degradation_db),
+                last.usable_without_min + p.usable_without_min,
+                last.usable_with_min + p.usable_with_min,
+                min(last.min_margin_without_db, p.min_margin_without_db),
+                min(last.min_margin_with_db, p.min_margin_with_db),
+                joined(last.azimuth_deg, p.azimuth_deg),
+                joined(last.elevation_deg, p.elevation_deg),
+            )
+        else:
+            out.append(p)
+    return out
+
+
 def interference_passes(
     satellite: str,
     station: str,
