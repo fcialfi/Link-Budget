@@ -1633,6 +1633,8 @@ class LinkBudgetApp:
         if hasattr(self, "stats_days_var"):
             days = payload.get("statistics_days")
             self.stats_days_var.set(str(int(days)) if isinstance(days, (int, float)) and days >= 1 else "7")
+            min_el = payload.get("statistics_min_elevation_deg")
+            self.stats_min_el_var.set(f"{min_el:g}" if isinstance(min_el, (int, float)) else "")
         network = payload.get("statistics_stations")
         if hasattr(self, "stats_station_list"):
             # The mission's station network (e.g. Svalbard + Punta Arenas for the global data); none when not given.
@@ -2304,6 +2306,19 @@ class LinkBudgetApp:
             )
         return link_core.pass_loss_kwargs(used["downlink"], used["uplink"])
 
+    def _statistics_min_elevation(self) -> tuple[float, str]:
+        """(minimum elevation of the statistics, where it comes from): the Statistics field, else Orbit & Passes."""
+        text = self.stats_min_el_var.get().strip().replace(",", ".") if hasattr(self, "stats_min_el_var") else ""
+        if not text:
+            return self._min_elevation(), "Orbit & Passes"
+        try:
+            value = float(text)
+        except ValueError:
+            raise ValueError("Statistics: Min Elevation must be a number of degrees.") from None
+        if not -5.0 <= value < 90.0:
+            raise ValueError("Statistics: Min Elevation must be between -5° and 90°.")
+        return value, "Statistics"
+
     def _min_elevation(self) -> float:
         """Minimum elevation of a contact (Observation Settings), in degrees."""
 
@@ -2659,6 +2674,7 @@ class LinkBudgetApp:
         inputs.pack(fill=tk.X)
         self.stats_start_var = tk.StringVar(value=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
         self.stats_days_var = tk.StringVar(value="7")
+        self.stats_min_el_var = tk.StringVar(value="")
         self.stats_ebno_var = tk.StringVar(value="")
         self.stats_margin_var = tk.StringVar(value="")
         self.stats_instrument_var = tk.StringVar(value="")
@@ -2675,6 +2691,9 @@ class LinkBudgetApp:
         fields = (
             ("Start Date (YYYY-MM-DD)", self.stats_start_var, "First day of the period (UTC)."),
             ("Days", self.stats_days_var, "Number of days, 1 to 366. About a second per day and station."),
+            ("Min Elevation [°]", self.stats_min_el_var,
+             "Minimum elevation of a contact for the statistics, for every station (their horizon masks apply "
+             "too). Empty: the Min Elevation of Orbit & Passes."),
             ("Required Eb/No [dB]", self.stats_ebno_var,
              "Empty: the Required Eb/No of the Static LB · Downlink tab."),
             ("Required Margin [dB]", self.stats_margin_var,
@@ -3051,7 +3070,8 @@ class LinkBudgetApp:
                 orbit += (self.orbit_ltan_var.get(), self.orbit_satnum_var.get())
         else:
             orbit = (self.tle1_entry.get().strip(),)
-        return (self.stats_start_var.get().strip(), self.stats_days_var.get().strip(), stations,
+        min_el = (self.stats_min_el_var.get().strip() or self.min_el_entry.get().strip(),)
+        return (self.stats_start_var.get().strip(), self.stats_days_var.get().strip(), min_el, stations,
                 self.current_sat.name if self.current_sat else None, constellation, orbit, interferer)
 
     def _check_statistics_current(self) -> None:
@@ -3121,7 +3141,8 @@ class LinkBudgetApp:
             "stations": [self._station(name) for name in names],
             "tle": (tle1, tle2),
             "constellation": constellation,
-            "min_el": self._min_elevation(),
+            "min_el": self._statistics_min_elevation()[0],
+            "min_el_source": self._statistics_min_elevation()[1],
             "link": None,
             "budget": None,
         }
@@ -3341,6 +3362,9 @@ class LinkBudgetApp:
 
     def _show_statistics(self, result, inputs) -> None:
         self.stats_result = result
+        if inputs.get("interference_log"):  # a pass cut at midnight is one pass
+            inputs["interference_log"] = pass_statistics.merge_split_passes(
+                inputs["interference_log"], float(inputs.get("step_s") or link_core.STEP_S))
         self.stats_export_button.state(["!disabled"])
         self.stats_pdf_button.state(["!disabled"])
         self.stats_html_button.state(["!disabled"])
@@ -3561,10 +3585,12 @@ class LinkBudgetApp:
         if budget:
             rows.append(("Usable", f"margin (Eb/No minus the required Eb/No, {budget.get('required_ebno', 0.0):g} dB) "
                                    f"at least the required margin ({budget.get('required_margin', 0.0):g} dB)"))
-        listed = (f"{below} of {total} passes below the required margin with the interferer"
-                  if self.stats_interf_below_var.get() else f"all {total} passes ({below} below the required margin)")
-        if hidden:
-            listed += f"; {hidden} passes shorter than {min_minutes:g} min left out"
+        considered = (f"the {total} passes of at least {min_minutes:g} min over {station} "
+                      f"({total + hidden} in all, {hidden} shorter left out)" if hidden
+                      else f"the {total} passes over {station}")
+        listed = (f"{below} of {considered}, those going below the required margin with the interferer"
+                  if self.stats_interf_below_var.get()
+                  else f"all {considered}; {below} go below the required margin with the interferer")
         rows.append(("Listed", listed + "; the most degraded first"))
         return rows
 
@@ -3594,9 +3620,11 @@ class LinkBudgetApp:
         self._interference_constraints = self._interference_constraint_rows(
             inputs, len(below), len(long_enough), hidden, min_s / 60.0)
         self.stats_interf_hint_var.set(
-            f"{len(below)} of {len(long_enough)} passes over {inputs['interference'][0]} go below the required "
-            f"margin ({required:g} dB) with the interferer"
-            + (f" ({hidden} passes shorter than {min_s / 60:g} min hidden)" if hidden else "")
+            f"{len(below)} of the {len(long_enough)} passes"
+            + (f" of at least {min_s / 60:g} min" if hidden else "")
+            + f" over {inputs['interference'][0]} go below the required margin ({required:g} dB) with the "
+              "interferer"
+            + (f" ({len(log)} passes in all, {hidden} shorter hidden)" if hidden else "")
             + (", " + ("shown here" if self.stats_interf_below_var.get() else "all shown")
                if long_enough else "")
             + ": the most degraded first (click a heading to sort, double-click a pass to load it in the Downlink "
@@ -3938,7 +3966,8 @@ class LinkBudgetApp:
                 )
                 for st in inputs["stations"])),
             ("Antennas used", "all, backups included" if inputs.get("use_backups") else "one per site"),
-            ("Minimum elevation", f"{inputs['min_el']:g}° (and horizon masks)"),
+            ("Minimum elevation", f"{inputs['min_el']:g}° (from {inputs.get('min_el_source', 'Orbit & Passes')}; "
+                                  "and the horizon masks)"),
         ]
         budget = inputs["budget"]
         if budget:
@@ -4002,6 +4031,11 @@ class LinkBudgetApp:
         except ValueError:
             pass
         try:
+            if self.stats_min_el_var.get().strip():
+                values["statistics_min_elevation_deg"] = float(self.stats_min_el_var.get().strip().replace(",", "."))
+        except ValueError:
+            pass
+        try:
             latency = {
                 "minutes": float(self.stats_latency_var.get()) if self.stats_latency_var.get().strip() else None,
                 "percent": float(self.stats_latency_pct_var.get())
@@ -4034,7 +4068,8 @@ class LinkBudgetApp:
                 with open(path, encoding="utf-8") as f:
                     payload = json.load(f)
             for key in ("downlink_data_kbps", "latency_requirement", "antenna_setup_min", "min_pass_min",
-                        "memory_gb", "statistics_stations", "product_length_min", "statistics_days"):
+                        "memory_gb", "statistics_stations", "product_length_min", "statistics_days",
+                        "statistics_min_elevation_deg"):
                 payload.pop(key, None)  # cleared fields are removed from the file
             payload.update(self._statistics_parameters())
             self._write_parameters(path, payload)
