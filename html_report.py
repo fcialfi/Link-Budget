@@ -32,7 +32,13 @@ th { background: #e8edf3; text-align: right; padding: 5px 7px; border-bottom: 1.
 td { text-align: right; padding: 4px 7px; border-bottom: 1px solid #e3e7ec; white-space: nowrap; }
 th.l, td.l { text-align: left; }
 tr:nth-child(even) td { background: #f8fafc; }
-td a { color: #0b6bcb; font-weight: bold; text-decoration: none; cursor: pointer; }
+a.btn3d { display: inline-block; background: #0b6bcb; color: #fff; font-weight: bold; font-size: 11.5px;
+          padding: 2px 9px 2px 8px; border-radius: 11px; text-decoration: none; cursor: pointer;
+          box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+a.btn3d:hover { background: #084f96; }
+a.btn3d:focus-visible { outline: 2px solid #f0a020; outline-offset: 1px; }
+tr.has3d { cursor: pointer; }
+tr.has3d:hover td { background: #e8f1fb !important; }
 h3 { font-size: 13px; color: #12355b; margin: 12px 0 5px; }
 table.kv { width: auto; min-width: 60%; margin-bottom: 14px; }
 table.kv th { position: static; border-bottom: 1px solid #e3e7ec; white-space: nowrap; }
@@ -290,16 +296,21 @@ def build_statistics_report_html(file_path: str, result, context: StatisticsRepo
             cells = "".join(f"<td class='{'l' if k < left else ''}'>{_e(v)}</td>" for k, v in enumerate(row))
             if links:
                 view = passes3d[r] if r < len(passes3d) else None
-                cells = (f"<td class='l'><a onclick='show3d({index[id(view)]})'>3D</a></td>" if view
+                cells = (f"<td class='l'><a class='btn3d' href='#' role='button' title='Open this pass in 3D' "
+                         f"onclick='event.stopPropagation(); show3d({index[id(view)]}); return false;'>&#9654; 3D</a></td>" if view
                          else "<td></td>") + cells
+                if view:  # the whole row opens it too
+                    body.append(f"<tr class='has3d' title='Click to open this pass in 3D' "
+                                f"onclick='show3d({index[id(view)]})'>{cells}</tr>")
+                    continue
             body.append(f"<tr>{cells}</tr>")
-        head = ("<th class='l'></th>" if links else "") + head
+        head = ("<th class='l' title='Open the pass in 3D'>View</th>" if links else "") + head
         wrap = len(spec["rows"]) > 25
         parts.append(("<div class='scroll'>" if wrap else "") + f"<table><thead><tr>{head}</tr></thead><tbody>"
                      + "".join(body) + "</tbody></table>" + ("</div>" if wrap else ""))
         legend = list(spec.get("legend") or [])
         if links:
-            legend.insert(0, ("3D", "opens the pass in 3D around the station, with the gain of the ground antenna "
+            legend.insert(0, ("View (▶ 3D)", "a click on it, or anywhere on the row, opens the pass in 3D around the station, with the gain of the ground antenna "
                                     "towards the interferer along the pass."))
         if legend:
             parts.append("<h3>Legend</h3><dl class='legend'>" + "".join(f"<dt>{_e(h)}</dt><dd>{_e(text)}</dd>"
