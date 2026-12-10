@@ -930,8 +930,16 @@ class _ContactTable(ttk.Frame):
 NO_PASS_SELECTED = "none (run Start/Refresh Analysis)"
 # Polarisation of an interferer against a circularly polarised downlink: (choice, loss dB; None: typed).
 GROUND_PATTERN_CHOICES = (
-    ("ITU-R S.465 mask (worst case)", "s465"),
+    ("ITU-R S.465-6 (peak envelope)", "s465"),
+    ("ITU-R SA.509-3 (space research, single entry)", "sa509"),
+    ("ITU-R S.1428-1 (moving, non-GSO sources)", "s1428"),
     ("Circular aperture (theoretical)", "aperture"),
+)
+# Kinds of interferer: (choice, key, default ground antenna pattern).
+INTERFERER_KINDS = (
+    ("Terrestrial (fixed point)", "terrestrial", "s465"),
+    ("GSO satellite", "gso", "s465"),
+    ("LEO satellite (moving)", "leo", "s1428"),
 )
 INTERFERER_POLARISATIONS = (
     ("None: unknown source or same sense (0 dB)", 0.0),
@@ -939,6 +947,30 @@ INTERFERER_POLARISATIONS = (
     ("Opposite circular sense (type the XPD)", None),
     ("Other (type the loss)", None),
 )
+
+
+def _utc(when):
+    """A timezone-aware UTC datetime (naive ones are UTC)."""
+    return when if getattr(when, "tzinfo", None) else when.replace(tzinfo=timezone.utc)
+
+
+def _parse_tle_text(text: str) -> tuple:
+    """(name, line 1, line 2) from a pasted TLE, the name line optional (empty name then)."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for k in range(len(lines) - 1):
+        if lines[k].startswith("1 ") and lines[k + 1].startswith("2 "):
+            name = lines[k - 1] if k > 0 else ""
+            line1, line2 = lines[k], lines[k + 1]
+            if len(line1) < 69 or len(line2) < 69:
+                raise ValueError("The TLE lines must be 69 characters long.")
+            try:
+                tle_source.epoch(line1)
+            except Exception:
+                raise ValueError("Line 1 of the TLE is not valid.") from None
+            return name.removeprefix("0 "), line1, line2
+    raise ValueError("No TLE found: two lines starting with '1 ' and '2 '.")
+
+
 SIM_NONE = "(none)"  # no station for 'Simultaneous with station'
 # Satellite antenna pattern loaded at startup (next to the executable, in the
 # working directory or next to the source), like tle.txt and parameters.json.
@@ -3567,10 +3599,8 @@ class LinkBudgetApp:
         """(name, value) of what the Interference table was computed with and which passes it lists."""
         station, interference = inputs["interference"]
         budget = inputs.get("budget") or {}
-        model = "circular aperture" if interference.pattern_model == "aperture" else "ITU-R S.465"
-        pattern = (f"{model}, {interference.edge_taper_db:g} dB edge taper, floor {interference.floor_dbi:g} dBi"
-                   if interference.pattern_model == "aperture" else f"{model}, floor -10 dBi")
-        interferer = f"{station}, Az {interference.az_deg:g}°, El {interference.el_deg:g}°"
+        pattern = interference.pattern_label()
+        interferer = f"{station}, {interference.where()}"
         level = f"I0 {interference.i0_dbm_hz:g} dBm/Hz, rejection {interference.rejection_db:g} dB"
         if interference.polarisation_loss_db:
             level += (f", polarisation loss {interference.polarisation_loss_db:g} dB"
@@ -4161,19 +4191,33 @@ class LinkBudgetApp:
                 continue
             az = np.asarray(record.azimuth_deg, dtype=float)
             el = np.asarray(record.elevation_deg, dtype=float)
-            sep = np.asarray(calculations.angular_separation_deg(el, az, i_el, i_az), dtype=float)
-            gain = np.asarray(calculations.ground_pattern_gain_dbi(sep, peak, diameter, freq, model, taper, floor),
-                              dtype=float)
-            times = [f"{record.start + timedelta(seconds=k * step_s):%Y-%m-%d %H:%M:%S}" for k in range(len(az))]
+            moments = [record.start + timedelta(seconds=k * step_s) for k in range(len(az))]
+            track = None
+            if self._interferer_kind() == "leo":
+                try:
+                    p_az, p_el = self._interferer_track([_utc(t) for t in moments])
+                except ValueError:
+                    views.append(None)
+                    continue
+                sep = np.where(p_el > 0.0, calculations.angular_separation_deg(el, az, p_el, p_az), np.nan)
+                track = {"iaz": [round(float(v), 2) for v in p_az], "iel": [round(float(v), 2) for v in p_el]}
+            else:
+                sep = np.asarray(calculations.angular_separation_deg(el, az, i_el, i_az), dtype=float)
+            gain = np.asarray(calculations.ground_pattern_gain_dbi(np.nan_to_num(sep, nan=180.0), peak, diameter,
+                                                                   freq, model, taper, floor), dtype=float)
+            times = [f"{t:%Y-%m-%d %H:%M:%S}" for t in moments]
+            below = np.isnan(sep)
             views.append({
                 "label": f"{record.satellite} over {record.station}, {record.start:%Y-%m-%d %H:%M}–{record.end:%H:%M} UTC"
                          f" · max degradation {record.max_degradation_db:.1f} dB, {record.lost_min:.1f} min lost",
                 "station": record.station, "times": times,
                 "az": [round(float(v), 2) for v in az], "el": [round(float(v), 2) for v in el],
-                "sep": [round(float(v), 2) for v in sep], "gain": [round(float(v), 2) for v in gain],
-                "interferer": {"az": round(i_az, 2), "el": round(i_el, 2)}, "half_width": half_width,
-                "main_edge": edge, "peak": peak, "model": "circular aperture" if model == "aperture" else "S.465",
-                "curve": curve,
+                "sep": [None if b else round(float(v), 2) for v, b in zip(sep, below)],
+                "gain": [None if b else round(float(v), 2) for v, b in zip(gain, below)],
+                "interferer": None if track else {"az": round(i_az, 2), "el": round(i_el, 2)},
+                "half_width": half_width, "main_edge": edge, "peak": peak,
+                "model": calculations.GROUND_PATTERN_NAMES.get(model, model).removeprefix("ITU-R "),
+                "curve": curve, **(track or {}),
             })
         return views
 
@@ -4669,21 +4713,58 @@ class LinkBudgetApp:
         _add_tooltip(self.interferer_station_combo,
                      "Ground station that sees the interferer. The pass analysis includes it when this station is "
                      "the one analysed; the statistics at this station.")
+        ttk.Label(inputs, text="Type").pack(side=tk.LEFT, padx=(0, 4))
+        self.interferer_kind_var = tk.StringVar(value=INTERFERER_KINDS[0][0])
+        kind_combo = ttk.Combobox(inputs, textvariable=self.interferer_kind_var, state="readonly", width=22,
+                                  values=[label for label, _k, _p in INTERFERER_KINDS])
+        kind_combo.pack(side=tk.LEFT, padx=(0, 14))
+        kind_combo.bind("<<ComboboxSelected>>", lambda _e: self._interferer_kind_changed())
+        _add_tooltip(kind_combo, "Terrestrial: a fixed emitter on the ground (e.g. an LTE base station, a radar, a "
+                                 "radio link), at the azimuth and elevation typed. GSO satellite: fixed in the sky, "
+                                 "its direction from its orbital longitude. LEO satellite: moving, its direction "
+                                 "from its TLE at each sample; I0 counts only while it is above the horizon (the "
+                                 "same I0 all along: the level is typed, not computed). Each kind proposes its "
+                                 "ITU-R pattern of the ground antenna (S.465 for a fixed source, S.1428 for a "
+                                 "moving one).")
+        where_row = ttk.Frame(frame)  # second row: where the interferer is (fields of its kind) and its zone
+        where_row.pack(fill=tk.X, pady=(6, 0))
+        where = ttk.Frame(where_row)
+        where.pack(side=tk.LEFT)
+        self._interferer_kind_frames = {key: ttk.Frame(where) for _l, key, _p in INTERFERER_KINDS}
         self.interferer_entries = {}
-        for key, label, placeholder, tip in (
-            ("az", "Az [°]", "e.g. 180", "Azimuth of the interferer from the station, degrees from North clockwise."),
-            ("el", "El [°]", "e.g. 10", "Elevation of the interferer from the station, 0–90°."),
-            ("radius", "Within [°]", "HPBW/2",
+        fields = (
+            ("terrestrial", "az", "Az [°]", "e.g. 180",
+             "Azimuth of the interferer from the station, degrees from North clockwise."),
+            ("terrestrial", "el", "El [°]", "e.g. 10", "Elevation of the interferer from the station, 0–90°."),
+            ("gso", "lon", "Longitude [°E]", "e.g. -75",
+             "Orbital longitude of the geostationary satellite, degrees East (West negative). Its azimuth and "
+             "elevation from the interferer's station are computed."),
+            (None, "radius", "Within [°]", "HPBW/2",
              "Angular distance from the interferer within which the antenna counts as pointing at it (sky plot). "
              "Empty: half the 3 dB beamwidth of the ground antenna (70 λ/D)."),
-        ):
-            ttk.Label(inputs, text=label).pack(side=tk.LEFT, padx=(0, 4))
-            entry = _PlaceholderEntry(inputs, placeholder, width=8)
+        )
+        for kind, key, label, placeholder, tip in fields:
+            parent = self._interferer_kind_frames[kind] if kind else where_row
+            ttk.Label(parent, text=label).pack(side=tk.LEFT, padx=(0, 4))
+            entry = _PlaceholderEntry(parent, placeholder, width=8)
             entry.pack(side=tk.LEFT, padx=(0, 14))
             entry.bind("<Return>", lambda _e: self._interferer_changed(), add="+")
             entry.bind("<FocusOut>", lambda _e: self._draw_skyplot(), add="+")
             _add_tooltip(entry, tip)
             self.interferer_entries[key] = entry
+        self.interferer_gso_var = tk.StringVar(value="")
+        ttk.Label(self._interferer_kind_frames["gso"], textvariable=self.interferer_gso_var,
+                  foreground=PALETTE["text_muted"]).pack(side=tk.LEFT, padx=(0, 14))
+        self._interferer_tle = None  # (name, line 1, line 2) of a LEO interferer
+        leo = self._interferer_kind_frames["leo"]
+        leo_button = ttk.Button(leo, text="TLE...", command=self._choose_interferer_tle)
+        leo_button.pack(side=tk.LEFT, padx=(0, 6))
+        _add_tooltip(leo_button, "The TLE of the LEO interferer: paste it (name line optional) or load it from a "
+                                 "file, e.g. from CelesTrak or Space-Track.")
+        self.interferer_leo_var = tk.StringVar(value="no TLE")
+        ttk.Label(leo, textvariable=self.interferer_leo_var, foreground=PALETTE["text_muted"]).pack(
+            side=tk.LEFT, padx=(0, 14))
+        self._show_interferer_kind()
         save = ttk.Button(inputs, text="Save to Mission", command=self.save_interferer_to_mission)
         save.pack(side=tk.RIGHT)
         _add_tooltip(save, "Keep this interferer in the parameters file of the mission (section 'interferer'), "
@@ -4720,12 +4801,18 @@ class LinkBudgetApp:
                      "also set in the 3D Beam View.")
         ttk.Label(pattern, text="Pattern").pack(side=tk.LEFT, padx=(0, 4))
         self.ground_pattern_var = tk.StringVar(value=GROUND_PATTERN_CHOICES[0][0])
-        pattern_combo = ttk.Combobox(pattern, textvariable=self.ground_pattern_var, state="readonly", width=30,
+        pattern_combo = ttk.Combobox(pattern, textvariable=self.ground_pattern_var, state="readonly", width=40,
                                      values=[label for label, _model in GROUND_PATTERN_CHOICES])
         pattern_combo.pack(side=tk.LEFT, padx=(0, 10))
         pattern_combo.bind("<<ComboboxSelected>>", lambda _e: self._pattern_changed())
-        _add_tooltip(pattern_combo, "Ground antenna gain towards the interferer. ITU-R S.465: the regulatory "
-                                    "envelope of the side-lobe peaks (worst case). Circular aperture: the "
+        _add_tooltip(pattern_combo, "Ground antenna gain towards the interferer. ITU-R S.465-6: the envelope of "
+                                    "the side-lobe peaks for coordination and interference from a fixed source "
+                                    "(terrestrial or GSO), with φmin 2.5° for a receiving antenna with D/λ < 33.3 "
+                                    "(Note 5). ITU-R SA.509-3: space research earth stations, single entry "
+                                    "(specified for D/λ ≥ 100). ITU-R S.1428-1: interference from moving (non-GSO) "
+                                    "sources, which sweep the troughs as well as the peaks of the side lobes "
+                                    "(specified for D/λ ≥ 20, 10.7–30 GHz). Outside their range they are an "
+                                    "approximation (said in the 3D Beam View). Circular aperture: the "
                                     "theoretical pattern of a dish with a tapered illumination, with its main lobe, "
                                     "nulls and side lobes; the far lobes of a real dish (spillover, blockage, "
                                     "struts) are left out, hence the floor. Used by the DL budget and the 3D Beam "
@@ -4810,16 +4897,155 @@ class LinkBudgetApp:
             return None
         return self._interferer_position()
 
-    def _interferer_position(self):
-        texts = {key: entry.get().strip() for key, entry in self.interferer_entries.items()}
-        if not texts["az"] or not texts["el"]:
-            raise ValueError("Interferer: enter its azimuth and elevation.")
+    def _interferer_kind(self) -> str:
+        """'terrestrial', 'gso' or 'leo'."""
+        return next((key for label, key, _p in INTERFERER_KINDS if label == self.interferer_kind_var.get()),
+                    "terrestrial")
+
+    def _show_interferer_kind(self) -> None:
+        """Show the fields of the chosen kind of interferer."""
+        kind = self._interferer_kind()
+        for key, frame in self._interferer_kind_frames.items():
+            if key == kind:
+                frame.pack(side=tk.LEFT)
+            else:
+                frame.pack_forget()
+
+    def _interferer_kind_changed(self) -> None:
+        """Another kind of interferer: its fields, and the ITU-R pattern proposed for it (it can be changed)."""
+        self._show_interferer_kind()
+        default = next(p for _l, key, p in INTERFERER_KINDS if key == self._interferer_kind())
+        self.ground_pattern_var.set(next(label for label, m in GROUND_PATTERN_CHOICES if m == default))
+        self._pattern_changed()
+
+    def _set_interferer_tle(self, tle) -> None:
+        """Keep the TLE (name, line 1, line 2) of the LEO interferer, or None."""
+        self._interferer_tle = tle
+        if tle is None:
+            self.interferer_leo_var.set("no TLE")
+            return
         try:
-            az, el = float(texts["az"]) % 360.0, float(texts["el"])
+            when = f", epoch {tle_source.epoch(tle[1]):%Y-%m-%d}"
+        except Exception:
+            when = ""
+        self.interferer_leo_var.set(f"{tle[0] or 'NORAD ' + tle[1][2:7].strip()}{when}")
+
+    def _choose_interferer_tle(self) -> None:
+        """A dialog to paste (or load from a file) the TLE of the LEO interferer."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("LEO interferer TLE")
+        dialog.transient(self.root)
+        ttk.Label(dialog, text="Paste the TLE (an optional name line, then lines 1 and 2):").pack(
+            anchor="w", padx=10, pady=(10, 4))
+        text = tk.Text(dialog, width=72, height=4, font=("Courier", 9))
+        text.pack(padx=10)
+        if self._interferer_tle:
+            text.insert("1.0", "\n".join(line for line in self._interferer_tle if line))
+        status = tk.StringVar(value="")
+        ttk.Label(dialog, textvariable=status, foreground=PALETTE["danger"]).pack(anchor="w", padx=10)
+        buttons = ttk.Frame(dialog)
+        buttons.pack(fill=tk.X, padx=10, pady=(4, 10))
+
+        def _load():
+            path = filedialog.askopenfilename(parent=dialog, title="TLE of the LEO interferer",
+                                              filetypes=[("TLE", "*.txt *.tle"), ("All files", "*.*")])
+            if path:
+                with open(path, encoding="utf-8") as f:
+                    text.delete("1.0", tk.END)
+                    text.insert("1.0", f.read())
+
+        def _ok():
+            try:
+                tle = _parse_tle_text(text.get("1.0", tk.END))
+            except ValueError as exc:
+                status.set(str(exc))
+                return
+            self._set_interferer_tle(tle)
+            dialog.destroy()
+            self._interferer_changed()
+
+        ttk.Button(buttons, text="Load File...", command=_load).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="OK", command=_ok).pack(side=tk.RIGHT, padx=(0, 6))
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+
+    def _interferer_track(self, times):
+        """(azimuth, elevation) arrays (deg) of the interferer at ``times`` (UTC) from its station."""
+        kind = self._interferer_kind()
+        n = len(times)
+        if kind == "leo":
+            if not self._interferer_tle:
+                raise ValueError("Interferer: give the TLE of the LEO satellite.")
+            lat, lon, alt_m = calculations.GROUND_STATIONS[self._interferer_station()]
+            return calculations.satellite_azel_deg(self._interferer_tle[1:], lat, lon, alt_m,
+                                                   [_utc(t) for t in calculations.pd_to_datetimes(times)])
+        az, el, _radius = self._interferer_position()
+        return np.full(n, az), np.full(n, el)
+
+    def _interferer_approach(self, seen, interferer, step_s: Optional[float] = None):
+        """calculations.interferer_approach of a pass (rows of df_all) to the interferer, fixed or moving."""
+        az = seen["Azimuth (°)"].to_numpy(dtype=float)
+        el = seen["Elevation (°)"].to_numpy(dtype=float)
+        if self._interferer_kind() != "leo":
+            return calculations.interferer_approach(az, el, *interferer)
+        first = _utc(pd.Timestamp(seen["Time (UTC)"].iloc[0]).to_pydatetime())
+        step = float(step_s or self._step_s)
+
+        def _track(position):
+            return self._interferer_track([first + timedelta(seconds=float(p) * step) for p in position])
+
+        return calculations.interferer_approach(az, el, *interferer, track=_track)
+
+    def _interferer_where(self) -> str:
+        """Where the interferer is, in words (panel, badge, reports)."""
+        kind = self._interferer_kind()
+        station = self._interferer_station()
+        if kind == "leo":
+            return f"{station}, LEO {self.interferer_leo_var.get()}"
+        if kind == "gso":
+            lon = self.interferer_entries["lon"].get().strip()
+            return f"{station}, GSO {lon or '?'}°E" + (f" ({self.interferer_gso_var.get()})"
+                                                       if self.interferer_gso_var.get() else "")
+        az = self.interferer_entries["az"].get().strip()
+        el = self.interferer_entries["el"].get().strip()
+        return f"{station}, Az {az or '?'}° El {el or '?'}°"
+
+    def _interferer_position(self):
+        """(azimuth, elevation, radius) in degrees of a fixed interferer; for a LEO one azimuth and elevation are
+        NaN (see _interferer_track). ValueError when its inputs are invalid."""
+        texts = {key: entry.get().strip() for key, entry in self.interferer_entries.items()}
+        try:
             radius = float(texts["radius"]) if texts["radius"] else None
         except ValueError:
-            raise ValueError("Interferer: azimuth, elevation and distance must be numbers.") from None
-        if not 0.0 <= el <= 90.0:
+            raise ValueError("Interferer: the distance must be a number.") from None
+        kind = self._interferer_kind()
+        if kind == "leo":
+            if not self._interferer_tle:
+                raise ValueError("Interferer: give the TLE of the LEO satellite (TLE...).")
+            az = el = float("nan")
+        elif kind == "gso":
+            if not texts["lon"]:
+                raise ValueError("Interferer: enter the longitude of the GSO satellite.")
+            try:
+                lon = float(texts["lon"])
+            except ValueError:
+                raise ValueError("Interferer: the longitude must be a number.") from None
+            if not -180.0 <= lon <= 360.0:
+                raise ValueError("Interferer: the longitude must be between -180° and 360°.")
+            lat_s, lon_s, alt_m = calculations.GROUND_STATIONS[self._interferer_station()]
+            az, el = calculations.gso_azel_deg(lat_s, lon_s, alt_m, lon)
+            self.interferer_gso_var.set(f"Az {az:.1f}°, El {el:.1f}°" if el >= 0 else "below the horizon")
+            if el < 0.0:
+                raise ValueError(f"Interferer: the GSO satellite at {lon:g}°E is below the horizon of "
+                                 f"{self._interferer_station()}.")
+        else:
+            if not texts["az"] or not texts["el"]:
+                raise ValueError("Interferer: enter its azimuth and elevation.")
+            try:
+                az, el = float(texts["az"]) % 360.0, float(texts["el"])
+            except ValueError:
+                raise ValueError("Interferer: azimuth and elevation must be numbers.") from None
+        if not (np.isnan(el) or 0.0 <= el <= 90.0):
             raise ValueError("Interferer: the elevation must be between 0° and 90°.")
         if radius is None:
             radius = self._beam_half_width_deg()
@@ -4847,8 +5073,13 @@ class LinkBudgetApp:
             raise ValueError("Interferer: I0, rejection, N0 and polarisation loss must be numbers.") from None
         model, taper, floor = self._ground_pattern()
         _diameter, _freq, peak, _source = self._ground_antenna(station)
-        return link_core.Interference(az, el, i0, peak, rejection, n0, pol, self.interference_pol_main_var.get(),
-                                      model, taper, floor)
+        kind = self._interferer_kind()
+        tle = tuple(self._interferer_tle[1:]) if kind == "leo" else None
+        label = (self.interferer_leo_var.get() if kind == "leo"
+                 else f"{self.interferer_entries['lon'].get().strip()}°E" if kind == "gso" else "")
+        return link_core.Interference(0.0 if kind == "leo" else az, 0.0 if kind == "leo" else el, i0, peak,
+                                      rejection, n0, pol, self.interference_pol_main_var.get(), model, taper, floor,
+                                      kind=kind, tle=tle, label=label)
 
     def _interferer_status(self) -> None:
         """The status line of the panel, the Downlink tab and the header badge."""
@@ -4864,9 +5095,7 @@ class LinkBudgetApp:
                 self._interference(station)
         except ValueError as exc:
             error = str(exc)
-        az = self.interferer_entries["az"].get().strip()
-        el = self.interferer_entries["el"].get().strip()
-        where = f"{station}, Az {az or '?'}° El {el or '?'}°"
+        where = self._interferer_where()
         if not self.interferer_var.get():
             badge, panel, colour = "Interferer: off", "Off: tick Active to use it.", "muted"
         elif error:
@@ -4881,7 +5110,7 @@ class LinkBudgetApp:
             pol = self.interference_pol_loss.get().strip() or "0"
             badge = f"⚡ Interferer: {where} · I0 {texts['i0']} dBm/Hz"
             panel = (f"Active at {station}: I0 at the receiver = {texts['i0']} dBm/Hz + ground antenna gain towards it "
-                     f"({'circular aperture' if model == 'aperture' else 'S.465'}, Gmax {peak:.1f} dBi, {source}) "
+                     f"({calculations.GROUND_PATTERN_NAMES.get(model, model)}, Gmax {peak:.1f} dBi, {source}) "
                      f"- {texts['rejection'] or '0'} dB rejection"
                      + (f" - {pol} dB polarisation" + (" (main lobe only)" if self.interference_pol_main_var.get()
                                                         else "") if pol not in ("0", "0.0") else "")
@@ -4990,9 +5219,13 @@ class LinkBudgetApp:
         levels = {key: entry.get() for key, entry in self.interference_entries.items()}
         model, taper, floor = self._ground_pattern()
         station = self._interferer_station()
+        tle = self._interferer_tle
         return {
             "active": bool(self.interferer_var.get()),
             "station": station,
+            "type": self._interferer_kind(),
+            "gso_longitude_deg": _num(entries["lon"]),
+            "leo_tle": list(tle) if tle else None,
             "azimuth_deg": _num(entries["az"]),
             "elevation_deg": _num(entries["el"]),
             "within_deg": _num(entries["radius"]),
@@ -5021,8 +5254,16 @@ class LinkBudgetApp:
         self.interferer_var.set(bool(section.get("active", False)))
         station = section.get("station")
         self.interferer_station_var.set(station if station in calculations.GROUND_STATIONS else "")
-        for key, name in (("az", "azimuth_deg"), ("el", "elevation_deg"), ("radius", "within_deg")):
+        for key, name in (("az", "azimuth_deg"), ("el", "elevation_deg"), ("radius", "within_deg"),
+                          ("lon", "gso_longitude_deg")):
             self.interferer_entries[key].set_text(_text(name))
+        kind = section.get("type", "terrestrial")
+        self.interferer_kind_var.set(next((label for label, key, _p in INTERFERER_KINDS if key == kind),
+                                          INTERFERER_KINDS[0][0]))
+        self.interferer_gso_var.set("")
+        tle = section.get("leo_tle")
+        self._set_interferer_tle(tuple(tle) if isinstance(tle, list) and len(tle) == 3 else None)
+        self._show_interferer_kind()
         for key, name in (("i0", "i0_dbm_hz"), ("rejection", "rejection_db"), ("n0", "n0_dbm_hz")):
             self.interference_entries[key].set_text(_text(name))
         overrides = self.__dict__.setdefault("_gmax_override", {})
@@ -5183,8 +5424,16 @@ class LinkBudgetApp:
         track = calculations.enu_unit_vector(az, el)
         half_width = interferer[2] if interferer is not None else self._beam_half_width_deg()
         separation = None
+        moving = interferer is not None and self._interferer_kind() == "leo"
         if interferer is not None:
-            separation = calculations.angular_separation_deg(el, az, interferer[1], interferer[0])
+            if moving:  # where the LEO interferer is at each point; no separation while below the horizon
+                start_dt = _utc(first.to_pydatetime())
+                i_az, i_el = self._interferer_track([start_dt + timedelta(seconds=float(p) * step_s)
+                                                     for p in position])
+                separation = np.where(i_el > 0.0, calculations.angular_separation_deg(el, az, i_el, i_az), np.nan)
+            else:
+                i_az, i_el = np.full(az.shape, interferer[0]), np.full(az.shape, interferer[1])
+                separation = calculations.angular_separation_deg(el, az, interferer[1], interferer[0])
         name = self.gs_var.get()
         diameter, freq, peak_gain, peak_source = self._ground_antenna()
         try:
@@ -5202,14 +5451,15 @@ class LinkBudgetApp:
                                                         which or antenna["model"], taper, floor)
 
         def _model_name(which=None) -> str:
-            return "circular aperture" if (which or antenna["model"]) == "aperture" else "S.465"
+            return calculations.GROUND_PATTERN_NAMES.get(which or antenna["model"], "S.465").removeprefix("ITU-R ")
 
         def _region(angle: float) -> str:
             if angle < _main_edge():
                 return "main lobe"
             if antenna["model"] == "aperture":
                 return "floor" if float(_gain(angle)) <= floor + 0.01 else "side lobes"
-            return "side lobes" if angle < 48.0 else "back (-10 dBi)"
+            back = calculations.ground_pattern_back_deg(antenna["model"], diameter, freq)
+            return "side lobes" if angle < back else f"far lobes ({float(_gain(angle)):g} dBi)"
 
         popup = tk.Toplevel(self.root)
         satellite_name = satellite_name or getattr(self, "_analysed_owner", "") or "satellite"
@@ -5221,7 +5471,8 @@ class LinkBudgetApp:
                 note = (f" Pattern: circular aperture, {taper:g} dB edge taper, floor {floor:g} dBi (theoretical; "
                         "the far lobes of a real dish are higher).")
             else:
-                note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
+                validity = calculations.ground_pattern_validity(antenna["model"], diameter, freq)
+                note = f" Pattern {_model_name()}" + (f": {validity}" if validity else ".")
             text = (f"{satellite_name} over {name}, {pass_label} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
                     f"antenna beam (half-angle {half_width:.2f}°).")
             if interferer is None:  # the gain pattern only matters towards an interferer
@@ -5272,15 +5523,29 @@ class LinkBudgetApp:
         # Pass and interferer.
         ax.plot(*track, color=MATLAB_COLORS["blue"], linewidth=1.6)
         red = MATLAB_COLORS["red"]
-        if interferer is not None:
-            i_az, i_el, i_radius = interferer
-            point = calculations.enu_unit_vector(i_az, i_el)
+        moving_artists = {}
+        if interferer is not None and moving:
+            # The LEO interferer's path while above the horizon; its position is drawn in _update.
+            up = i_el > 0.0
+            ax.plot(*np.where(up, calculations.enu_unit_vector(i_az, i_el), np.nan), color=red, linewidth=1.0,
+                    linestyle=":")
+            i_radius = interferer[2]
+            inside = separation <= i_radius
+            if inside.any():
+                ax.plot(*np.where(inside, track, np.nan), color=red, linewidth=2.6)
+            moving_artists["line"] = ax.plot([], [], [], color=red, linewidth=1.0, linestyle="--")[0]
+            moving_artists["mark"] = ax.plot([], [], [], "X", color=red, markersize=9)[0]
+            moving_artists["ring"] = ax.plot([], [], [], color=red, linewidth=0.8)[0]
+            moving_artists["text"] = ax.text(0, 0, 0, "", color=red, fontsize=7, ha="center")
+        elif interferer is not None:
+            fixed_az, fixed_el, i_radius = interferer
+            point = calculations.enu_unit_vector(fixed_az, fixed_el)
             ax.plot([0, point[0]], [0, point[1]], [0, point[2]], color=red, linewidth=1.0, linestyle="--")
             ax.plot([point[0]], [point[1]], [point[2]], "X", color=red, markersize=9)
-            ax.text(point[0], point[1], point[2] + 0.06, f"Interferer\nAz {i_az:.1f}°, El {i_el:.1f}°", color=red,
-                    fontsize=7, ha="center")
-            ax.plot(*calculations.enu_unit_vector(*calculations.sky_circle_deg(i_az, i_el, i_radius)), color=red,
-                    linewidth=0.8)
+            ax.text(point[0], point[1], point[2] + 0.06, f"Interferer\nAz {fixed_az:.1f}°, El {fixed_el:.1f}°",
+                    color=red, fontsize=7, ha="center")
+            ax.plot(*calculations.enu_unit_vector(*calculations.sky_circle_deg(fixed_az, fixed_el, i_radius)),
+                    color=red, linewidth=0.8)
             inside = separation <= i_radius
             if inside.any():
                 ax.plot(*np.where(inside, track, np.nan), color=red, linewidth=2.6)
@@ -5324,7 +5589,7 @@ class LinkBudgetApp:
 
         region_colors = [mcolors.to_rgba(c) for c in ("#D95319", "#EDB120", "#9AA5B1")]
 
-        # G(φ) of the S.465 pattern, with the angle of the interferer.
+        # G(φ) of the chosen pattern, with the angle of the interferer.
         inset = fig.add_axes([0.71, 0.4, 0.25, 0.38]) if interferer is not None else None
         curve_angles = np.concatenate([np.linspace(0.0, 10.0, 201), np.linspace(10.0, 180.0, 341)])
         marks = {}
@@ -5334,24 +5599,25 @@ class LinkBudgetApp:
                 return
             inset.clear()
             edge = _main_edge()
-            other = "s465" if antenna["model"] == "aperture" else "aperture"
+            other = "aperture" if antenna["model"] == "s465" else "s465"  # dotted, for comparison
             inset.plot(curve_angles, _gain(curve_angles, other), color=PALETTE["text_muted"], linewidth=0.9,
                        linestyle=":", label=_model_name(other))
             inset.plot(curve_angles, _gain(curve_angles), color=PALETTE["text"], linewidth=1.1,
                        label=_model_name())
-            spans = ((0.0, edge), (edge, 48.0), (48.0, 180.0)) if antenna["model"] == "s465" else (
-                (0.0, edge), (edge, 180.0))
+            back = calculations.ground_pattern_back_deg(antenna["model"], diameter, freq)
+            spans = ((0.0, edge), (edge, back), (back, 180.0)) if back else ((0.0, edge), (edge, 180.0))
             for (low, high), color in zip(spans, region_colors):
                 inset.axvspan(low, high, color=color, alpha=0.25, linewidth=0)
             inset.legend(loc="upper right", fontsize=6.5, framealpha=0.9)
             inset.set_xscale("symlog", linthresh=10.0)
             inset.set_xlim(0.0, 180.0)
-            inset.set_xticks([0, 2, 5, 10, 20, 48, 180])
-            inset.set_xticklabels(["0", "2", "5", "10", "20", "48", "180"])
+            ticks = sorted({0, 2, 5, 10, round(back or 48.0), 180} | ({20} if (back or 48.0) >= 45.0 else set()))
+            inset.set_xticks(ticks)
+            inset.set_xticklabels([f"{t:g}" for t in ticks])
             inset.set_ylim(min(-15.0, floor - 5.0), antenna["peak"] + 4.0)
             inset.set_xlabel("Angle from the beam axis φ [°]", fontsize=8)
             inset.set_ylabel("G [dBi]", fontsize=8)
-            inset.set_title(f"Ground antenna gain ({'aperture' if antenna['model'] == 'aperture' else 'S.465'})\nD {diameter:g} m, {freq:g} GHz, "
+            inset.set_title(f"Ground antenna gain ({_model_name()})\nD {diameter:g} m, {freq:g} GHz, "
                             f"Gmax {antenna['peak']:.1f} dBi", fontsize=8)
             inset.tick_params(labelsize=7)
             inset.grid(True, linewidth=0.4)
@@ -5418,7 +5684,24 @@ class LinkBudgetApp:
             satellite.set_data_3d([track[0, k]], [track[1, k]], [track[2, k]])
             when = first + pd.Timedelta(seconds=float(position[k]) * step_s)
             text = f"{when:%Y-%m-%d %H:%M:%S} UTC · beam Az {az[k]:.1f}°, El {el[k]:.1f}°"
-            if separation is not None:
+            if moving_artists:  # the LEO interferer now
+                up_now = bool(i_el[k] > 0.0)
+                point = calculations.enu_unit_vector(i_az[k], i_el[k])
+                moving_artists["line"].set_data_3d(*([[0, v] for v in point] if up_now else ([], [], [])))
+                moving_artists["mark"].set_data_3d(*([[v] for v in point] if up_now else ([], [], [])))
+                ring = (calculations.enu_unit_vector(*calculations.sky_circle_deg(i_az[k], i_el[k], half_width))
+                        if up_now else ([], [], []))
+                moving_artists["ring"].set_data_3d(*ring)
+                moving_artists["text"].set_position_3d((point[0], point[1], point[2] + 0.06))
+                moving_artists["text"].set_text(f"Interferer\nAz {i_az[k]:.1f}°, El {i_el[k]:.1f}°" if up_now else "")
+            if separation is not None and np.isnan(separation[k]):
+                text += " · the LEO interferer is below the horizon"
+                for key in ("line", "dot"):
+                    marks[key].set_visible(False)
+                marks["text"].set_text("")
+            elif separation is not None:
+                for key in ("line", "dot"):
+                    marks[key].set_visible(True)
                 gain = float(_gain(separation[k]))
                 text += (f" · {separation[k]:.1f}° from the interferer" + ("  ✗ IN THE BEAM ZONE" if hit else "")
                          + f"\nGround antenna gain towards it ({_model_name()}): {gain:.1f} dBi ({_region(separation[k])}, "
@@ -5446,8 +5729,8 @@ class LinkBudgetApp:
             _update()
 
         checks.on_clicked(_toggle)
-        if separation is not None:
-            slider.set_val(int(np.argmin(separation)))  # start at the closest approach
+        if separation is not None and np.isfinite(separation).any():
+            slider.set_val(int(np.nanargmin(separation)))  # start at the closest approach
         else:
             _update()
         canvas.draw()
@@ -5480,14 +5763,17 @@ class LinkBudgetApp:
             except ValueError as exc:
                 interferer_error = str(exc)
         interferer_color = MATLAB_COLORS["red"]
-        if interferer is not None:
-            i_az, i_el, i_radius = interferer
+        def _zone(i_az, i_el, i_radius):
             ring_az, ring_el = calculations.sky_circle_deg(i_az, i_el, i_radius)
             ring_theta = np.unwrap(np.radians(ring_az))
             ring_r = np.clip(90.0 - ring_el, 0.0, 90.0)
             ax.fill(ring_theta, ring_r, color=interferer_color, alpha=0.15, linewidth=0)
             ax.plot(ring_theta, ring_r, color=interferer_color, linewidth=0.7, linestyle="--")
             ax.plot(np.radians(i_az), 90.0 - i_el, "x", color=interferer_color, markersize=5, markeredgewidth=1.2)
+
+        moving = interferer is not None and self._interferer_kind() == "leo"
+        if interferer is not None and not moving:
+            _zone(*interferer)
         crossing_passes = []
         result_lines = []
 
@@ -5506,9 +5792,7 @@ class LinkBudgetApp:
                     continue
                 theta = np.unwrap(np.radians(seen["Azimuth (°)"].to_numpy(dtype=float)))
                 radius = 90.0 - seen["Elevation (°)"].to_numpy(dtype=float)
-                crosses = interferer is not None and calculations.interferer_approach(
-                    seen["Azimuth (°)"].to_numpy(dtype=float), seen["Elevation (°)"].to_numpy(dtype=float),
-                    *interferer).crosses
+                crosses = interferer is not None and self._interferer_approach(seen, interferer).crosses
                 if crosses:
                     crossing_passes.append(k + 1)
                 if k == selected:
@@ -5530,12 +5814,18 @@ class LinkBudgetApp:
                 ax.plot(theta[top], 90.0 - elevation[top], ".", color=MATLAB_COLORS["orange"], markersize=6)
                 title = f"{name} · pass {selected + 1} · {start:%H:%M}–{end:%H:%M}"
                 if interferer is not None:
-                    approach = calculations.interferer_approach(
-                        seen["Azimuth (°)"].to_numpy(dtype=float), elevation, *interferer)
+                    approach = self._interferer_approach(seen, interferer)
                     first = pd.Timestamp(seen["Time (UTC)"].iloc[0])
                     fine_theta = np.unwrap(np.radians(approach.az_deg))
                     fine_r = 90.0 - approach.el_deg
                     c = approach.closest
+                    if moving:  # the LEO interferer during the pass (dotted), its zone at the closest approach
+                        up = approach.interferer_el_deg > 0.0
+                        track_theta = np.radians(np.where(up, approach.interferer_az_deg, np.nan))
+                        ax.plot(track_theta, 90.0 - approach.interferer_el_deg, color=interferer_color,
+                                linewidth=1.0, linestyle=":")
+                        if np.isfinite(approach.separation_deg[c]):
+                            _zone(approach.interferer_az_deg[c], approach.interferer_el_deg[c], interferer[2])
 
                     def _at(i):
                         when = first + pd.Timedelta(seconds=float(approach.position[i]) * self._step_s)
@@ -5551,14 +5841,18 @@ class LinkBudgetApp:
                             f"  in   {_at(approach.entry)}",
                             f"  out  {_at(approach.exit)}",
                         ]
+                    elif not np.isfinite(approach.min_separation_deg):
+                        result_lines.append(f"✓ The LEO interferer is below the horizon during pass {selected + 1}.")
                     else:
                         result_lines.append(f"✓ Pass {selected + 1} stays more than {interferer[2]:.1f}° from "
                                             "the interferer.")
-                    result_lines.append(f"  closest {approach.min_separation_deg:.1f}°: {_at(c)}")
-                    ax.plot(fine_theta[c], fine_r[c], "D", color=interferer_color, markersize=4)
-                    ax.annotate(f"Az {approach.az_deg[c]:.1f}°\nEl {approach.el_deg[c]:.1f}°", (fine_theta[c], fine_r[c]),
-                                xytext=(6, -10), textcoords="offset points", fontsize=6, color=interferer_color,
-                                bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.8})
+                    if np.isfinite(approach.min_separation_deg):
+                        result_lines.append(f"  closest {approach.min_separation_deg:.1f}°: {_at(c)}")
+                        ax.plot(fine_theta[c], fine_r[c], "D", color=interferer_color, markersize=4)
+                        ax.annotate(f"Az {approach.az_deg[c]:.1f}°\nEl {approach.el_deg[c]:.1f}°",
+                                    (fine_theta[c], fine_r[c]), xytext=(6, -10), textcoords="offset points",
+                                    fontsize=6, color=interferer_color,
+                                    bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.8})
             try:
                 title += f"\n{df['Time (UTC)'].iloc[0]:%Y-%m-%d}"
             except (ValueError, AttributeError):
@@ -5574,7 +5868,7 @@ class LinkBudgetApp:
             elif self.interferer_var.get():
                 hint = (f"The interferer is at {self._interferer_station()}: analyse that station to see it here.")
             else:
-                hint = "Tick Active and enter the station, azimuth and elevation of the interferer."
+                hint = "Tick Active and enter the station, the type and where the interferer is."
             self.interferer_result_var.set(interferer_error or "\n".join(result_lines) or hint)
             self.interferer_result_label.configure(
                 foreground=PALETTE["danger"] if interferer_error or crossing_passes
@@ -5740,11 +6034,14 @@ class LinkBudgetApp:
             ("Interferer Separation (°)", "Interf. Sep. [°]", "Link Budget",
              "Angle between the interferer and the antenna axis (the satellite)."),
             ("GS Gain to Interferer (dBi)", "G→Interf. [dBi]", "Link Budget",
-             "Ground antenna gain towards the interferer, ITU-R S.465."),
+             "Ground antenna gain towards the interferer (the pattern chosen in the Interferer panel)."),
             ("Interference I0 (dBm/Hz)", "I0 [dBm/Hz]", "Link Budget",
              "Interference density at the receiver: level at 0 dBi + gain towards it - rejection."),
             ("Interference (dB)", "Interf. [dB]", "Link Budget",
              "C/N0 degradation from the interference, 10 log(1 + I0/N0)."),
+            ("Interferer Az (°)", "Interf. Az [°]", "Link Budget", "Azimuth of the LEO interferer."),
+            ("Interferer El (°)", "Interf. El [°]", "Link Budget",
+             "Elevation of the LEO interferer (no interference while it is below the horizon)."),
             ("G/T GS (dB/K)", "G/T [dB/K]", "Link Budget",
              "Ground station G/T at this elevation, with the Sun noise and the interference."),
             ("S/C Antenna Gain (dBi)", "S/C Gain [dBi]", "Link Budget",

@@ -111,17 +111,23 @@ function drawSky() {
     const q = proj(enu(az, 0).map(v => v * 1.12), w, h); ctx.fillText(t, q[0], q[1] + 4);
   }
   line(ctx, p.az.map((a, i) => enu(a, p.el[i])), w, h, BLUE, 2.2);
-  if (p.interferer) {
-    const ip = enu(p.interferer.az, p.interferer.el);
+  let where = p.interferer;
+  if (p.iaz) {  // a moving (LEO) interferer: its path while above the horizon, and where it is now
+    const pts = []; p.iaz.forEach((a, i) => { if (p.iel[i] > 0) pts.push(enu(a, p.iel[i])); });
+    if (pts.length > 1) line(ctx, pts, w, h, RED, 1, [2, 3]);
+    where = p.iel[k] > 0 ? {az: p.iaz[k].toFixed(1), el: p.iel[k].toFixed(1)} : null;
+  }
+  if (where) {
+    const ip = enu(+where.az, +where.el);
     line(ctx, [[0, 0, 0], ip], w, h, RED, 1.2, [5, 4]);
     const q = proj(ip, w, h);
     ctx.strokeStyle = RED; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(q[0] - 6, q[1] - 6); ctx.lineTo(q[0] + 6, q[1] + 6);
     ctx.moveTo(q[0] + 6, q[1] - 6); ctx.lineTo(q[0] - 6, q[1] + 6); ctx.stroke();
     ctx.fillStyle = RED; ctx.font = "11px sans-serif";
-    ctx.fillText(`Interferer Az ${p.interferer.az}°, El ${p.interferer.el}°`, q[0], q[1] - 12);
+    ctx.fillText(`Interferer Az ${where.az}°, El ${where.el}°`, q[0], q[1] - 12);
   }
-  const s = enu(p.az[k], p.el[k]), hit = p.sep && p.sep[k] <= p.half_width;
+  const s = enu(p.az[k], p.el[k]), hit = p.sep && p.sep[k] !== null && p.sep[k] <= p.half_width;
   line(ctx, [[0, 0, 0.06], s], w, h, hit ? "rgba(162,20,47,.55)" : "rgba(217,83,25,.55)", 9);
   const o = proj([0, 0, 0], w, h), d = proj([0, 0, 0.06], w, h), q = proj(s, w, h);
   ctx.strokeStyle = "#4d4d4d"; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(d[0], d[1]);
@@ -163,7 +169,7 @@ function drawGain() {
   curve.angles.forEach((a, i) => { const x = xg(a, x0, x1), y = yg(curve.gains[i]);
                                      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
   ctx.stroke();
-  if (p.sep) {
+  if (p.sep && p.sep[k] !== null) {
     const x = xg(p.sep[k], x0, x1), y = yg(p.gain[k]);
     ctx.strokeStyle = RED; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
     ctx.setLineDash([]); ctx.fillStyle = RED; ctx.beginPath(); ctx.arc(x, y, 6, 0, 2 * Math.PI); ctx.fill();
@@ -175,18 +181,21 @@ function update() {
   const p = PASSES[cur], k = +document.getElementById("v-slider").value;
   const info = document.getElementById("v-info");
   let text = `${p.times[k]} UTC · beam Az ${p.az[k].toFixed(1)}°, El ${p.el[k].toFixed(1)}°`;
-  if (p.sep) {
+  if (p.sep && p.sep[k] === null) {
+    text += " · the LEO interferer is below the horizon";
+  } else if (p.sep) {
     text += ` · ${p.sep[k].toFixed(1)}° from the interferer<br>Ground antenna gain towards it: ` +
             `${p.gain[k].toFixed(1)} dBi (${(p.gain[k] - p.peak).toFixed(1)} dB from the peak)`;
   }
-  info.innerHTML = text; info.className = p.sep && p.sep[k] <= p.half_width ? "hit" : "";
+  info.innerHTML = text; info.className = p.sep && p.sep[k] !== null && p.sep[k] <= p.half_width ? "hit" : "";
   drawSky(); drawGain();
 }
 function show3d(i) {
   cur = i; const p = PASSES[i], s = document.getElementById("v-slider");
   document.getElementById("v-title").textContent = p.label;
   s.max = p.az.length - 1;
-  s.value = p.sep ? p.sep.indexOf(Math.min(...p.sep)) : 0;  // the closest approach
+  const seps = p.sep ? p.sep.filter(v => v !== null) : [];
+  s.value = seps.length ? p.sep.indexOf(Math.min(...seps)) : 0;  // the closest approach
   const viewer = document.getElementById("viewer");
   viewer.style.display = "block"; viewer.scrollTop = 0; update();
 }
@@ -235,7 +244,8 @@ def build_statistics_report_html(file_path: str, result, context: StatisticsRepo
     """Write the statistics as one HTML file; only ``sections`` (keys of statistics_report.SECTIONS; None: all).
 
     ``passes3d``: one dict per row of ``context.interference_rows`` (same order), for its 3D view: label, station,
-    times (text), az, el, sep and gain (per sample), interferer {az, el}, half_width, main_edge, peak, model and
+    times (text), az, el, sep and gain (per sample; null while a LEO interferer is below the horizon), interferer
+    {az, el} (fixed) or iaz, iel (a LEO one, per sample), half_width, main_edge, peak, model and
     curve {angles, gains}; None for a row without one.
     """
     sections = ALL_SECTIONS if sections is None else frozenset(sections)

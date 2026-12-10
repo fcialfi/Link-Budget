@@ -694,6 +694,9 @@ class InterfererApproach:
     closest: int
     entry: Optional[int]
     exit: Optional[int]
+    # Direction of a moving interferer at each fine point (None for a fixed one).
+    interferer_az_deg: Optional[np.ndarray] = None
+    interferer_el_deg: Optional[np.ndarray] = None
 
     @property
     def min_separation_deg(self) -> float:
@@ -750,11 +753,22 @@ def enu_unit_vector(az_deg, el_deg) -> np.ndarray:
 
 def interferer_approach(
     az_deg, el_deg, interferer_az_deg: float, interferer_el_deg: float, radius_deg: float,
-    samples_per_step: int = 30,
+    samples_per_step: int = 30, track=None,
 ) -> InterfererApproach:
-    """Separation between the antenna pointing along a pass and an interferer (fixed azimuth / elevation)."""
+    """Separation between the antenna pointing along a pass and an interferer.
+
+    A fixed interferer is at (``interferer_az_deg``, ``interferer_el_deg``); a moving one is given by ``track``,
+    a function of the fractional sample positions returning its (azimuth, elevation) arrays: while it is below
+    the horizon it does not count (infinite separation).
+    """
     fine_az, fine_el, position = resample_pass(az_deg, el_deg, samples_per_step)
-    separation = angular_separation_deg(fine_el, fine_az, interferer_el_deg, interferer_az_deg)
+    moving_az = moving_el = None
+    if track is not None:
+        moving_az, moving_el = (np.asarray(v, dtype=float) for v in track(position))
+        separation = angular_separation_deg(fine_el, fine_az, moving_el, moving_az)
+        separation = np.where(moving_el > 0.0, separation, np.inf)
+    else:
+        separation = angular_separation_deg(fine_el, fine_az, interferer_el_deg, interferer_az_deg)
     inside = np.flatnonzero(separation <= radius_deg)
     return InterfererApproach(
         az_deg=fine_az,
@@ -764,6 +778,8 @@ def interferer_approach(
         closest=int(np.argmin(separation)),
         entry=int(inside[0]) if inside.size else None,
         exit=int(inside[-1]) if inside.size else None,
+        interferer_az_deg=moving_az,
+        interferer_el_deg=moving_el,
     )
 
 
@@ -796,12 +812,15 @@ def ground_antenna_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: floa
     return np.where(theta < beamwidth, main, np.minimum(np.maximum(main, side), peak_gain_dbi))
 
 
-def s465_phi_min_deg(diameter_m: float, freq_ghz: float) -> float:
+def s465_phi_min_deg(diameter_m: float, freq_ghz: float, receiving: bool = True) -> float:
     """φmin of ITU-R S.465-6 (deg): where its side-lobe envelope starts.
 
-    max(1°, 100 λ/D) for D/λ ≥ 50; max(2°, 114 (D/λ)^-1.09) for D/λ < 50.
+    max(1°, 100 λ/D) for D/λ ≥ 50; max(2°, 114 (D/λ)^-1.09) for D/λ < 50; for a receiving earth
+    station antenna with D/λ < 33.3, 2.5° (Note 5, the case of a ground station receiving an interferer).
     """
     d_over_lambda = diameter_m / (_SPEED_OF_LIGHT / (freq_ghz * 1e9))
+    if receiving and d_over_lambda < 33.3:
+        return 2.5
     if d_over_lambda >= 50.0:
         return max(1.0, 100.0 / d_over_lambda)
     return max(2.0, 114.0 * d_over_lambda ** -1.09)
@@ -894,23 +913,183 @@ def aperture_first_null_deg(diameter_m: float, freq_ghz: float, edge_taper_db: f
     return float(angles[rising[0] + 1]) if rising.size else 30.0
 
 
-GROUND_PATTERNS = ("s465", "aperture")
+def _d_over_lambda(diameter_m: float, freq_ghz: float) -> float:
+    return diameter_m / (_SPEED_OF_LIGHT / (freq_ghz * 1e9))
+
+
+def sa509_angles_deg(peak_gain_dbi: float, diameter_m: float, freq_ghz: float) -> tuple[float, float, float]:
+    """(φ0, φ1, φ2) of ITU-R SA.509-3 single entry: half the 3 dB beamwidth, end of the main lobe, start of
+    the 32 - 25 log φ envelope. φ0 = 20√3 / (D/λ) (recommends 1.3), φ1 = φ0 √(17/3), φ2 = 10^((49 - G0)/25)."""
+    phi0 = 20.0 * math.sqrt(3.0) / _d_over_lambda(diameter_m, freq_ghz)
+    return phi0, phi0 * math.sqrt(17.0 / 3.0), 10 ** ((49.0 - peak_gain_dbi) / 25.0)
+
+
+def sa509_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_ghz: float) -> np.ndarray:
+    """ITU-R SA.509-3 single-entry pattern (space research earth stations, worst case from one source).
+
+    G0 - 3 (φ/φ0)² to φ1, G0 - 17 to φ2, 32 - 25 log φ to 48°, -10 dBi to 80°, -5 dBi to 120°, -10 dBi
+    to 180°. Specified for D/λ ≥ 100 and about 1-30 GHz.
+    """
+    phi = np.abs(np.asarray(off_axis_deg, dtype=float))
+    phi0, phi1, phi2 = sa509_angles_deg(peak_gain_dbi, diameter_m, freq_ghz)
+    envelope = 32.0 - 25.0 * np.log10(np.maximum(phi, 1e-6))
+    gain = np.select(
+        [phi < phi1, phi < phi2, phi < 48.0, phi < 80.0, phi < 120.0],
+        [peak_gain_dbi - 3.0 * (phi / phi0) ** 2, np.full_like(phi, peak_gain_dbi - 17.0), envelope,
+         np.full_like(phi, -10.0), np.full_like(phi, -5.0)],
+        -10.0,
+    )
+    return np.minimum(gain, peak_gain_dbi)
+
+
+def s1428_parameters(peak_gain_dbi: float, diameter_m: float, freq_ghz: float) -> tuple[float, float, float]:
+    """(G1 dBi, φm deg, φr deg) of ITU-R S.1428-1 with the station Gmax.
+
+    D/λ ≤ 100: G1 = 29 - 25 log(95 λ/D), φr = 95 λ/D; D/λ > 100: G1 = -1 + 15 log(D/λ), φr = 15.85 (D/λ)^-0.6;
+    φm = 20 λ/D √(Gmax - G1).
+    """
+    d = _d_over_lambda(diameter_m, freq_ghz)
+    if d <= 100.0:
+        g1, phi_r = 29.0 - 25.0 * math.log10(95.0 / d), 95.0 / d
+    else:
+        g1, phi_r = -1.0 + 15.0 * math.log10(d), 15.85 * d ** -0.6
+    phi_m = 20.0 / d * math.sqrt(max(peak_gain_dbi - g1, 0.0))
+    return g1, phi_m, phi_r
+
+
+def s1428_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_ghz: float) -> np.ndarray:
+    """ITU-R S.1428-1 pattern, for interference from moving (non-GSO) sources.
+
+    Gmax - 2.5e-3 (D/λ φ)² to φm, G1 to φr, then for D/λ ≤ 25: 29 - 25 log φ to 33.1°, -9 dBi to 80°,
+    -5 dBi to 180°; for 25 < D/λ ≤ 100: the same to 80°, -4 dBi to 120°, -9 dBi to 180°; for D/λ > 100:
+    29 - 25 log φ to 10°, 34 - 30 log φ to 34.1°, -12 dBi to 80°, -7 dBi to 120°, -12 dBi to 180°.
+    Specified for D/λ ≥ 20 and 10.7-30 GHz: below D/λ 20 the 20-25 case is used.
+    """
+    phi = np.abs(np.asarray(off_axis_deg, dtype=float))
+    d = _d_over_lambda(diameter_m, freq_ghz)
+    g1, phi_m, phi_r = s1428_parameters(peak_gain_dbi, diameter_m, freq_ghz)
+    log = np.log10(np.maximum(phi, 1e-6))
+    main = peak_gain_dbi - 2.5e-3 * (d * phi) ** 2
+    if d > 100.0:
+        conditions = [phi < phi_m, phi < phi_r, phi < 10.0, phi < 34.1, phi < 80.0, phi < 120.0]
+        values = [main, np.full_like(phi, g1), 29.0 - 25.0 * log, 34.0 - 30.0 * log, np.full_like(phi, -12.0),
+                  np.full_like(phi, -7.0)]
+        default = -12.0
+    elif d > 25.0:
+        conditions = [phi < phi_m, phi < phi_r, phi <= 33.1, phi <= 80.0, phi <= 120.0]
+        values = [main, np.full_like(phi, g1), 29.0 - 25.0 * log, np.full_like(phi, -9.0), np.full_like(phi, -4.0)]
+        default = -9.0
+    else:
+        conditions = [phi < phi_m, phi < phi_r, phi < 33.1, phi <= 80.0]
+        values = [main, np.full_like(phi, g1), 29.0 - 25.0 * log, np.full_like(phi, -9.0)]
+        default = -5.0
+    return np.minimum(np.select(conditions, values, default), peak_gain_dbi)
+
+
+GROUND_PATTERNS = ("s465", "sa509", "s1428", "aperture")
+GROUND_PATTERN_NAMES = {
+    "s465": "ITU-R S.465-6", "sa509": "ITU-R SA.509-3", "s1428": "ITU-R S.1428-1", "aperture": "circular aperture",
+}
 
 
 def ground_pattern_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_ghz: float,
                             model: str = "s465", edge_taper_db: float = 10.0, floor_dbi: float = -10.0):
-    """Ground antenna gain (dBi) off its axis: ITU-R S.465 mask or the theoretical circular aperture."""
+    """Ground antenna gain (dBi) off its axis: an ITU-R reference pattern or the theoretical circular aperture."""
     if model == "aperture":
         return aperture_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz, edge_taper_db, floor_dbi)
+    if model == "sa509":
+        return sa509_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz)
+    if model == "s1428":
+        return s1428_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz)
     return s465_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz)
 
 
 def ground_pattern_main_lobe_edge_deg(peak_gain_dbi: float, diameter_m: float, freq_ghz: float,
                                       model: str = "s465", edge_taper_db: float = 10.0) -> float:
-    """Edge (deg) of the main lobe: RR Appendix 8 for S.465, the first null for the aperture."""
+    """Edge (deg) of the main lobe: RR Appendix 8 for S.465, φ1 for SA.509, φm for S.1428, the first null
+    for the aperture."""
     if model == "aperture":
         return aperture_first_null_deg(diameter_m, freq_ghz, edge_taper_db)
+    if model == "sa509":
+        return float(sa509_angles_deg(peak_gain_dbi, diameter_m, freq_ghz)[1])
+    if model == "s1428":
+        return float(s1428_parameters(peak_gain_dbi, diameter_m, freq_ghz)[1])
     return s465_main_lobe_edge_deg(peak_gain_dbi, diameter_m, freq_ghz)
+
+
+def ground_pattern_back_deg(model: str, diameter_m: float, freq_ghz: float) -> Optional[float]:
+    """Angle (deg) from which the pattern is at its far (spillover / back) levels; None for the aperture."""
+    if model == "aperture":
+        return None
+    if model == "s1428":
+        return 34.1 if _d_over_lambda(diameter_m, freq_ghz) > 100.0 else 33.1
+    return 48.0
+
+
+def ground_pattern_validity(model: str, diameter_m: float, freq_ghz: float) -> str:
+    """Where the chosen reference pattern is outside its specified range (empty when inside)."""
+    d = _d_over_lambda(diameter_m, freq_ghz)
+    notes = []
+    if model == "s465" and not 2.0 <= freq_ghz <= 31.0:
+        notes.append("S.465 is specified for 2–31 GHz")
+    if model == "sa509":
+        if d < 100.0:
+            notes.append(f"SA.509 is specified for D/λ ≥ 100 (here {d:.0f})")
+        if not 1.0 <= freq_ghz <= 30.0:
+            notes.append("SA.509 is specified for about 1–30 GHz")
+    if model == "s1428":
+        if d < 20.0:
+            notes.append(f"S.1428 is specified for D/λ ≥ 20 (here {d:.0f}: its 20–25 case is used)")
+        if not 10.7 <= freq_ghz <= 30.0:
+            notes.append("S.1428 is specified for 10.7–30 GHz")
+    return "; ".join(notes) + (": an approximation here." if notes else "")
+
+
+GSO_RADIUS_KM = 42164.17
+
+
+def gso_azel_deg(lat_deg: float, lon_deg: float, alt_m: float, sat_lon_deg: float) -> tuple[float, float]:
+    """(azimuth, elevation) in degrees of a geostationary satellite at longitude ``sat_lon_deg`` (°E) seen from a
+    station (WGS84), the satellite on the equator at 42164 km from the centre of the Earth."""
+    a, f = 6378.137, 1 / 298.257223563
+    e2 = f * (2 - f)
+    lat, lon = math.radians(lat_deg), math.radians(lon_deg)
+    n = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+    h = alt_m / 1000.0
+    station = np.array([(n + h) * math.cos(lat) * math.cos(lon), (n + h) * math.cos(lat) * math.sin(lon),
+                        (n * (1 - e2) + h) * math.sin(lat)])
+    s_lon = math.radians(sat_lon_deg)
+    d = np.array([GSO_RADIUS_KM * math.cos(s_lon), GSO_RADIUS_KM * math.sin(s_lon), 0.0]) - station
+    east = np.array([-math.sin(lon), math.cos(lon), 0.0])
+    north = np.array([-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat)])
+    up = np.array([math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)])
+    e, nn, uu = float(d @ east), float(d @ north), float(d @ up)
+    return math.degrees(math.atan2(e, nn)) % 360.0, math.degrees(math.atan2(uu, math.hypot(e, nn)))
+
+
+def satellite_azel_deg(tle: tuple, lat_deg: float, lon_deg: float, alt_m: float, times) -> tuple[np.ndarray, np.ndarray]:
+    """(azimuth, elevation) arrays in degrees of the satellite of ``tle`` (line 1, line 2) seen from a station
+    at ``times`` (UTC datetimes or a Skyfield Time)."""
+    from skyfield.api import EarthSatellite, load, wgs84
+
+    ts = load.timescale()
+    if not hasattr(times, "tt"):
+        stamps = [t if getattr(t, "tzinfo", None) else t.replace(tzinfo=_timezone.utc)
+                  for t in (pd_to_datetimes(times))]
+        times = ts.from_datetimes(stamps)
+    satellite = EarthSatellite(tle[0], tle[1], "INTERFERER", ts)
+    station = wgs84.latlon(lat_deg, lon_deg, elevation_m=alt_m)
+    alt, az, _distance = (satellite - station).at(times).altaz()
+    return np.atleast_1d(az.degrees % 360.0), np.atleast_1d(alt.degrees)
+
+
+def pd_to_datetimes(times) -> list:
+    """A list of datetimes from datetimes, pandas Timestamps or a DatetimeIndex / Series."""
+    out = []
+    for t in list(times):
+        to_py = getattr(t, "to_pydatetime", None)
+        out.append(to_py() if to_py else t)
+    return out
 
 
 def sun_noise_temperature_k(

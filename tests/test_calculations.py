@@ -1329,9 +1329,12 @@ def test_enu_unit_vector():
 
 
 def test_s465_phi_min_both_regimes():
-    # 3 m at 1.707 GHz: D/λ = 17.1 < 50, φmin = max(2°, 114 (D/λ)^-1.09) = 5.17°.
-    assert calculations.s465_phi_min_deg(3.0, 1.707) == pytest.approx(114 * (3.0 / (299792458 / 1.707e9)) ** -1.09)
-    assert calculations.s465_phi_min_deg(3.0, 1.707) == pytest.approx(5.17, abs=0.01)
+    # 3 m at 1.707 GHz: D/λ = 17.1 < 50, φmin = max(2°, 114 (D/λ)^-1.09) = 5.17°; a receiving antenna with
+    # D/λ < 33.3 takes 2.5° (Note 5).
+    plain = calculations.s465_phi_min_deg(3.0, 1.707, receiving=False)
+    assert plain == pytest.approx(114 * (3.0 / (299792458 / 1.707e9)) ** -1.09)
+    assert plain == pytest.approx(5.17, abs=0.01)
+    assert calculations.s465_phi_min_deg(3.0, 1.707) == pytest.approx(2.5)
     # 9 m at 12 GHz: D/λ = 360 ≥ 50, φmin = max(1°, 100 λ/D) = 1°.
     assert calculations.s465_phi_min_deg(9.0, 12.0) == pytest.approx(1.0)
 
@@ -1345,7 +1348,7 @@ def test_s465_gain_envelope():
     assert gain[2] == pytest.approx(32.0 - 25.0 * np.log10(30.0))
     assert gain[3] == pytest.approx(-10.0) and gain[4] == pytest.approx(-10.0)
     edge = calculations.s465_main_lobe_edge_deg(peak, 3.0, 1.707)
-    assert 0.0 < edge < calculations.s465_phi_min_deg(3.0, 1.707)
+    assert calculations.s465_phi_min_deg(3.0, 1.707) < edge < 10.0  # the parabola meets 32 - 25 log φ
     # Continuous at the edge of the main lobe; never above the peak.
     near = calculations.s465_gain_dbi([edge - 1e-6, edge + 1e-6], peak, 3.0, 1.707)
     assert near[0] == pytest.approx(near[1], abs=1e-3)
@@ -1370,3 +1373,50 @@ def test_aperture_pattern_shape():
     assert uniform == pytest.approx(np.degrees(np.arcsin(1.2197 * 0.299792458 / 1.707 / 3.0)), abs=0.02)
     assert calculations.aperture_gain_dbi(120.0, 32.0, 3.0, 1.707, 10.0, -10.0) == -10.0
     assert calculations.ground_pattern_gain_dbi(20.0, 32.0, 3.0, 1.707, "s465") == pytest.approx(-0.53, abs=0.01)
+
+
+def test_sa509_single_entry_pattern():
+    # 9 m at 8 GHz (D/λ 240), G0 from SA.509 recommends 1.3 with η 0.6.
+    peak = calculations.dish_peak_gain_dbi(9.0, 8.0)
+    phi0, phi1, phi2 = calculations.sa509_angles_deg(peak, 9.0, 8.0)
+    d = 9.0 / (299792458 / 8e9)
+    assert phi0 == pytest.approx(20 * np.sqrt(3) / d)
+    assert phi1 == pytest.approx(phi0 * np.sqrt(17 / 3)) and phi1 < phi2
+    gain = calculations.sa509_gain_dbi([0.0, phi0, (phi1 + phi2) / 2, 10.0, 60.0, 100.0, 150.0], peak, 9.0, 8.0)
+    assert gain[0] == pytest.approx(peak) and gain[1] == pytest.approx(peak - 3.0)
+    assert gain[2] == pytest.approx(peak - 17.0)
+    assert gain[3] == pytest.approx(32.0 - 25.0)
+    assert list(gain[4:]) == pytest.approx([-10.0, -5.0, -10.0])
+
+
+def test_s1428_pattern_cases():
+    # 25 < D/λ ≤ 100: 3 m at 4 GHz (D/λ 40).
+    peak = calculations.dish_peak_gain_dbi(3.0, 4.0)
+    g1, phi_m, phi_r = calculations.s1428_parameters(peak, 3.0, 4.0)
+    d = 3.0 / (299792458 / 4e9)
+    assert g1 == pytest.approx(29 - 25 * np.log10(95 / d)) and phi_r == pytest.approx(95 / d)
+    assert phi_m == pytest.approx(20 / d * np.sqrt(peak - g1))
+    gain = calculations.s1428_gain_dbi([20.0, 50.0, 100.0, 150.0], peak, 3.0, 4.0)
+    assert list(gain) == pytest.approx([29 - 25 * np.log10(20.0), -9.0, -4.0, -9.0])
+    # D/λ > 100: 9 m at 12 GHz.
+    gain = calculations.s1428_gain_dbi([5.0, 20.0, 50.0, 100.0, 150.0], 58.0, 9.0, 12.0)
+    assert list(gain) == pytest.approx([29 - 25 * np.log10(5.0), 34 - 30 * np.log10(20.0), -12.0, -7.0, -12.0])
+    # Below D/λ 20 (3 m at 1.707 GHz) the 20-25 case: -9 dBi to 80°, then -5 dBi.
+    gain = calculations.s1428_gain_dbi([60.0, 100.0], 32.0, 3.0, 1.707)
+    assert list(gain) == pytest.approx([-9.0, -5.0])
+    assert "D/λ ≥ 20" in calculations.ground_pattern_validity("s1428", 3.0, 1.707)
+
+
+def test_gso_direction():
+    # A station on the equator under the satellite sees it at the zenith; 30° of longitude east of it, low in the
+    # west (el = atan((cos Δ - R/r) / sin Δ) for a spherical Earth).
+    az, el = calculations.gso_azel_deg(0.0, 0.0, 0.0, 0.0)
+    assert el == pytest.approx(90.0, abs=1e-6)
+    az, el = calculations.gso_azel_deg(0.0, 30.0, 0.0, 0.0)
+    delta = np.radians(30.0)
+    expected = np.degrees(np.arctan((np.cos(delta) - 6378.137 / calculations.GSO_RADIUS_KM) / np.sin(delta)))
+    assert az == pytest.approx(270.0, abs=1e-6) and el == pytest.approx(expected, abs=1e-6)
+    # Southern hemisphere: the GSO is to the north.
+    az, el = calculations.gso_azel_deg(-53.0, -70.9, 0.0, -70.9)
+    assert az == pytest.approx(0.0, abs=1e-6) or az == pytest.approx(360.0, abs=1e-6)
+    assert 25.0 < el < 30.0
