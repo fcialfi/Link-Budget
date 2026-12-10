@@ -137,6 +137,30 @@ class Interference:
     pattern_model: str = "s465"
     edge_taper_db: float = 10.0
     floor_dbi: float = -10.0
+    # Kind of interferer: "terrestrial" (fixed point), "gso" (geostationary: az/el from its longitude) or
+    # "leo" (moving: its direction from ``tle`` at each sample, I0 only while it is above the horizon).
+    kind: str = "terrestrial"
+    tle: Optional[tuple] = None
+    label: str = ""
+
+    def directions(self, sky_times, station) -> tuple[np.ndarray, np.ndarray]:
+        """(azimuth, elevation) arrays (deg) of the interferer at ``sky_times`` seen from ``station``."""
+        n = len(sky_times.tt) if np.ndim(sky_times.tt) else 1
+        if self.tle is None:
+            return np.full(n, float(self.az_deg)), np.full(n, float(self.el_deg))
+        satellite = getattr(self, "_satellite", None)
+        if satellite is None:
+            satellite = EarthSatellite(self.tle[0], self.tle[1], "INTERFERER", sky_times.ts)
+            object.__setattr__(self, "_satellite", satellite)
+        alt, az, _distance = (satellite - station).at(sky_times).altaz()
+        return np.atleast_1d(az.degrees % 360.0), np.atleast_1d(alt.degrees)
+
+    def where(self) -> str:
+        """Where the interferer is, in words."""
+        if self.kind == "leo":
+            return f"LEO satellite {self.label or ''}".rstrip() + " (moving, I0 while above the horizon)"
+        prefix = f"GSO satellite {self.label}, " if self.kind == "gso" else ""
+        return f"{prefix}Az {self.az_deg:g}°, El {self.el_deg:g}°"
 
     def gain_dbi(self, off_axis_deg, diameter_m: float, freq_ghz: float):
         return calculations.ground_pattern_gain_dbi(off_axis_deg, self.peak_gain_dbi, diameter_m, freq_ghz,
@@ -149,7 +173,7 @@ class Interference:
     def pattern_label(self) -> str:
         if self.pattern_model == "aperture":
             return f"circular aperture, {self.edge_taper_db:g} dB edge taper, floor {self.floor_dbi:g} dBi"
-        return "ITU-R S.465"
+        return calculations.GROUND_PATTERN_NAMES.get(self.pattern_model, "ITU-R S.465-6")
 
 
 def interference_degradation_db(i0_rx_dbm_hz, tsys_k) -> np.ndarray:
@@ -377,7 +401,7 @@ class PassAnalysis:
         it = self.interference
         if it is not None:
             text += (
-                f"\nInterferer Az {it.az_deg:g}°, El {it.el_deg:g}°: I0 {it.i0_dbm_hz:g} dBm/Hz at 0 dBi"
+                f"\nInterferer {it.where()}: I0 {it.i0_dbm_hz:g} dBm/Hz at 0 dBi"
                 f"\n  + gain ({it.pattern_label()}, Gmax {it.peak_gain_dbi:g} dBi) - {it.rejection_db:g} dB rejection"
                 + (f" - {it.polarisation_loss_db:g} dB polarisation"
                    + (" (main lobe)" if it.polarisation_main_lobe_only else "") if it.polarisation_loss_db else "")
@@ -461,14 +485,16 @@ class PassAnalysis:
         if self.interference is not None and azimuth is not None:
             it = self.interference
             elevation = np.asarray(altitudes, dtype=float)
-            separation = calculations.angular_separation_deg(elevation, np.asarray(azimuth, dtype=float),
-                                                             it.el_deg, it.az_deg)
+            i_az, i_el = it.directions(sky_times, self.gs)
+            separation = calculations.angular_separation_deg(elevation, np.asarray(azimuth, dtype=float), i_el, i_az)
             gain = it.gain_dbi(separation, st.d_gs, link.freq_ghz)
             polarisation = np.full_like(separation, it.polarisation_loss_db)
             if it.polarisation_main_lobe_only:
                 edge = it.main_lobe_edge_deg(st.d_gs, link.freq_ghz)
                 polarisation = np.where(separation < edge, polarisation, 0.0)
             i0_rx = it.i0_dbm_hz + gain - it.rejection_db - polarisation
+            if it.tle is not None:  # a satellite below the horizon does not interfere
+                i0_rx = np.where(i_el > 0.0, i0_rx, -400.0)
             if it.n0_dbm_hz is not None:
                 tsys = np.full_like(elevation, 10 ** ((it.n0_dbm_hz - 30.0) / 10.0) / BOLTZMANN_J_K)
             else:
@@ -477,7 +503,7 @@ class PassAnalysis:
                 tsys = 10 ** ((it.peak_gain_dbi - gt) / 10.0)
             interference_db = interference_degradation_db(i0_rx, tsys)
             gt = gt - interference_db
-            interference = (separation, gain, i0_rx, interference_db)
+            interference = (separation, gain, i0_rx, interference_db, i_az, i_el)
         ul_atm = None
         ul = link.uplink
         if ul is not None:
@@ -514,6 +540,9 @@ class PassAnalysis:
                 params["GS Gain to Interferer (dBi)"] = round(float(interference[1][i]), 2)
                 params["Interference I0 (dBm/Hz)"] = round(float(interference[2][i]), 2)
                 params["Interference (dB)"] = round(float(interference[3][i]), 2)
+                if self.interference.tle is not None:
+                    params["Interferer Az (°)"] = round(float(interference[4][i]), 2)
+                    params["Interferer El (°)"] = round(float(interference[5][i]), 2)
             for key in _ROUNDED:
                 if params.get(key) is not None:
                     params[key] = round(params[key], _DECIMALS.get(key, 2))

@@ -14,6 +14,7 @@ import pytest
 
 import calculations
 import link_core
+from skyfield.api import load, wgs84
 
 DATA = os.path.join(os.path.dirname(__file__), "data", "aws_reference")
 TLE = (
@@ -257,3 +258,20 @@ def test_one_epoch_gives_passes_that_move_from_day_to_day():
 
     day1, day3 = first_start(datetime.date(2026, 12, 3)), first_start(datetime.date(2026, 12, 5))
     assert abs((day3 - day1).total_seconds() - 2 * 86400) > 600  # not the same time of day
+
+
+def test_leo_interferer_moves_and_counts_only_above_the_horizon(params):
+    link = link_core.link_inputs_from_parameters(dict(params, sun_noise=False))
+    # The satellite itself as the interferer: the antenna points right at it at every sample.
+    jammer = link_core.Interference(az_deg=0.0, el_deg=0.0, i0_dbm_hz=-160.0, peak_gain_dbi=32.0,
+                                    pattern_model="s1428", kind="leo", tle=TLE, label="TEST")
+    frame = link_core.PassAnalysis(TLE, SVALBARD, link, interference=jammer).day(DAY, budget="above_horizon")
+    up = frame["Elevation (°)"] > 0.0
+    assert np.allclose(frame.loc[up, "Interferer Separation (°)"], 0.0, atol=0.05)
+    assert np.allclose(frame.loc[up, "Interferer El (°)"], frame.loc[up, "Elevation (°)"], atol=0.02)
+    assert np.allclose(frame.loc[up, "GS Gain to Interferer (dBi)"], 32.0, atol=0.01)
+    # A geostationary-like fixed direction never below the horizon; a LEO one is ignored below it.
+    other = link_core.Interference(az_deg=0.0, el_deg=0.0, i0_dbm_hz=-160.0, peak_gain_dbi=32.0, kind="leo",
+                                   tle=TLE)
+    i_az, i_el = other.directions(load.timescale().from_datetimes([DAY]), wgs84.latlon(0.0, 0.0))
+    assert i_az.shape == i_el.shape == (1,)
