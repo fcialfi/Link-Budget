@@ -5222,14 +5222,17 @@ class LinkBudgetApp:
                         "the far lobes of a real dish are higher).")
             else:
                 note = " S.465 is specified for 2–31 GHz: an approximation here." if not 2.0 <= freq <= 31.0 else ""
-            return (f"{satellite_name} over {name}, {pass_label} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
-                    f"antenna beam (half-angle {half_width:.2f}°). Gmax {antenna['peak']:.1f} dBi "
-                    f"({antenna['source']}).{note}")
+            text = (f"{satellite_name} over {name}, {pass_label} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
+                    f"antenna beam (half-angle {half_width:.2f}°).")
+            if interferer is None:  # the gain pattern only matters towards an interferer
+                return text
+            return f"{text} Gmax {antenna['peak']:.1f} dBi ({antenna['source']}).{note}"
 
         header = ttk.Label(popup, text=_header_text(), wraplength=1110, justify="left")
         header.pack(anchor="w", padx=10, pady=(8, 0))
         gain_row = ttk.Frame(popup)
-        gain_row.pack(anchor="w", padx=10, pady=(4, 0))
+        if interferer is not None:  # Gmax and pattern: the gain towards the interferer
+            gain_row.pack(anchor="w", padx=10, pady=(4, 0))
         ttk.Label(gain_row, text="Ground antenna Gmax [dBi]").pack(side=tk.LEFT)
         gmax_var = tk.StringVar(value=f"{peak_gain:.1f}")
         gmax_entry = ttk.Entry(gain_row, textvariable=gmax_var, width=7)
@@ -5240,7 +5243,8 @@ class LinkBudgetApp:
         fig = Figure(figsize=(11.5, 7.6))
         canvas = FigureCanvasTkAgg(fig, master=popup)
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        ax = fig.add_axes([0.0, 0.1, 0.66, 0.8], projection="3d")
+        ax = fig.add_axes([0.0, 0.1, 0.66, 0.8] if interferer is not None else [0.12, 0.1, 0.76, 0.8],
+                          projection="3d")
 
         # Sky dome, ground and compass points.
         u_grid, v_grid = np.mgrid[0:2 * np.pi:37j, 0:np.pi / 2:10j]
@@ -5321,11 +5325,13 @@ class LinkBudgetApp:
         region_colors = [mcolors.to_rgba(c) for c in ("#D95319", "#EDB120", "#9AA5B1")]
 
         # G(φ) of the S.465 pattern, with the angle of the interferer.
-        inset = fig.add_axes([0.71, 0.4, 0.25, 0.38])
+        inset = fig.add_axes([0.71, 0.4, 0.25, 0.38]) if interferer is not None else None
         curve_angles = np.concatenate([np.linspace(0.0, 10.0, 201), np.linspace(10.0, 180.0, 341)])
         marks = {}
 
         def _draw_inset() -> None:
+            if inset is None:  # no interferer: no gain pattern to show
+                return
             inset.clear()
             edge = _main_edge()
             other = "s465" if antenna["model"] == "aperture" else "aperture"
@@ -5429,7 +5435,7 @@ class LinkBudgetApp:
         slider = Slider(slider_ax, "s", 0, len(az) - 1, valinit=0, valstep=1)
         slider.valtext.set_visible(False)
         slider.on_changed(_update)
-        check_ax = fig.add_axes([0.71, 0.14, 0.2, 0.06])
+        check_ax = fig.add_axes([0.71, 0.14, 0.2, 0.06] if interferer is not None else [0.66, 0.025, 0.2, 0.06])
         check_ax.set_axis_off()
         checks = CheckButtons(check_ax, ["Beam ×5"], [False])
         for label in checks.labels:

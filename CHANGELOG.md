@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 3D Beam View: with no active interferer the view shows only the pass and the beam; the Gmax and Pattern controls and the gain plot (the gain towards the interferer) appear only when an interferer is active.
 - Statistics: new Min Elevation field (empty: the Min Elevation of Orbit & Passes), saved as `statistics_min_elevation_deg` (also used by `lbtool statistics`); the report says where the value comes from, and changing it marks the results out of date.
 - Interference: a pass cut at midnight UTC (the samples are computed day by day) is now one pass, not two (it was counted twice, often with a short piece left out). The Listed line and the hint give the passes considered, the total and the short ones left out (e.g. 154 of the 321 passes of at least 5 min over Punta Arenas, 355 in all, 34 shorter left out).
 - HTML statistics report: the 3D view of a pass opens from a visible blue "▶ 3D" button in the View column, or from a click anywhere on the row (highlighted on hover).
