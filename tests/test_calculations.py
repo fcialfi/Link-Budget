@@ -1420,3 +1420,40 @@ def test_gso_direction():
     az, el = calculations.gso_azel_deg(-53.0, -70.9, 0.0, -70.9)
     assert az == pytest.approx(0.0, abs=1e-6) or az == pytest.approx(360.0, abs=1e-6)
     assert 25.0 < el < 30.0
+
+
+def test_reflector_physical_optics():
+    # 3 m prime-focus dish at 1.707 GHz, f/D 0.4, 10 dB edge taper: aperture efficiency about 0.8, HPBW about
+    # 68 λ/D, side lobes under the S.465 envelope near the axis, a spillover lobe past the rim (about 100-116°).
+    angles, gain = calculations.reflector_po_pattern(3.0, 1.707, 0.4, 10.0, 0.0)
+    wavelength = 299792458 / 1.707e9
+    ideal = 10 * np.log10((np.pi * 3.0 / wavelength) ** 2)
+    assert 0.7 < 10 ** ((gain[0] - ideal) / 10) < 0.9
+    half = angles[np.argmax(gain < gain[0] - 3.0)]
+    assert 2 * half == pytest.approx(68 * wavelength / 3.0, rel=0.06)
+    near = (angles > 10.0) & (angles < 45.0)
+    envelope = calculations.s465_gain_dbi(angles[near], gain[0], 3.0, 1.707)
+    assert np.all(gain[near] <= envelope + 1.0)
+    spill = (angles > 95.0) & (angles < 116.0)
+    assert gain[spill].max() > -8.0 and gain[(angles > 50.0) & (angles < 80.0)].max() < -8.0
+    # As a model of ground_pattern_gain_dbi: scaled to the station Gmax, cached.
+    model = "reflector:0.4:0"
+    assert float(calculations.ground_pattern_gain_dbi(0.0, 32.0, 3.0, 1.707, model)) == pytest.approx(32.0)
+    edge = calculations.ground_pattern_main_lobe_edge_deg(32.0, 3.0, 1.707, model)
+    assert 4.0 < edge < 6.0
+    assert calculations.ground_pattern_name(model).startswith("reflector PO")
+
+
+def test_ground_pattern_file(tmp_path):
+    path = tmp_path / "dish.csv"
+    path.write_text("# angle;gain\nangle,gain dBi\n-10;5\n0;30\n2;27\n10;3\n90;-12\n", encoding="utf-8")
+    angles, relative = calculations.load_ground_pattern_file(str(path))
+    assert list(angles) == [0.0, 2.0, 10.0, 90.0]
+    assert list(relative) == [0.0, -3.0, -25.0, -42.0]  # 10°: the higher of the two sides
+    model = f"file:{path}"
+    gain = calculations.ground_pattern_gain_dbi([0.0, 1.0, 10.0, 120.0], 32.0, 3.0, 1.707, model)
+    assert list(np.round(gain, 3)) == [32.0, 30.5, 7.0, -10.0]
+    bad = tmp_path / "bad.txt"
+    bad.write_text("5 3\n10 2\n20 1\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        calculations.load_ground_pattern_file(str(bad))

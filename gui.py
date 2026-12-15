@@ -934,6 +934,8 @@ GROUND_PATTERN_CHOICES = (
     ("ITU-R SA.509-3 (space research, single entry)", "sa509"),
     ("ITU-R S.1428-1 (moving, non-GSO sources)", "s1428"),
     ("Circular aperture (theoretical)", "aperture"),
+    ("Reflector simulation (physical optics)", "reflector"),
+    ("Measured pattern (file)", "file"),
 )
 # Kinds of interferer: (choice, key, default ground antenna pattern).
 INTERFERER_KINDS = (
@@ -4216,7 +4218,7 @@ class LinkBudgetApp:
                 "gain": [None if b else round(float(v), 2) for v, b in zip(gain, below)],
                 "interferer": None if track else {"az": round(i_az, 2), "el": round(i_el, 2)},
                 "half_width": half_width, "main_edge": edge, "peak": peak,
-                "model": calculations.GROUND_PATTERN_NAMES.get(model, model).removeprefix("ITU-R "),
+                "model": calculations.ground_pattern_name(model).removeprefix("ITU-R "),
                 "curve": curve, **(track or {}),
             })
         return views
@@ -4815,23 +4817,47 @@ class LinkBudgetApp:
                                     "approximation (said in the 3D Beam View). Circular aperture: the "
                                     "theoretical pattern of a dish with a tapered illumination, with its main lobe, "
                                     "nulls and side lobes; the far lobes of a real dish (spillover, blockage, "
-                                    "struts) are left out, hence the floor. Used by the DL budget and the 3D Beam "
-                                    "View.")
+                                    "struts) are left out, hence the floor. Reflector simulation: physical optics of "
+                                    "a prime-focus dish (edge taper, f/D, feed blockage), with the real side lobes, "
+                                    "the spillover past the rim and the back lobe; struts, radome and the ground left "
+                                    "out. Measured pattern: a file of angle and gain. Used by the DL budget, the "
+                                    "statistics and the 3D Beam View.")
+        options = ttk.Frame(frame)  # the inputs of the chosen pattern
+        options.pack(fill=tk.X, pady=(4, 0))
+        self._pattern_option_frames = {key: ttk.Frame(options) for key in ("taper", "floor", "reflector", "file")}
         self.pattern_entries = {}
         for key, label, default, tip in (
             ("taper", "Edge taper [dB]", "10",
-             "Circular aperture: illumination at the rim of the dish, below the centre (typically 10–12 dB): more "
-             "taper, lower side lobes and a wider main lobe."),
+             "Circular aperture and reflector simulation: illumination at the rim of the dish, below the centre "
+             "(typically 10–12 dB): more taper, lower side lobes, a wider main lobe and less spillover."),
             ("floor", "Floor [dBi]", "-10",
              "Circular aperture: gain not taken below (the far side lobes and spillover of a real dish)."),
+            ("f_over_d", "f/D", "0.4",
+             "Reflector simulation: focal length over diameter of the prime-focus dish (typically 0.3–0.45); it "
+             "sets the rim angle, hence where the spillover lobe falls."),
+            ("blockage", "Blockage Ø [m]", "0",
+             "Reflector simulation: diameter of the feed (or its support) shadowing the centre of the dish, e.g. "
+             "about one wavelength for a horn (0.18 m at 1.7 GHz); 0: none. It raises the near side lobes."),
         ):
-            ttk.Label(pattern, text=label).pack(side=tk.LEFT, padx=(0, 4))
-            entry = ttk.Entry(pattern, width=6)
+            parent = self._pattern_option_frames["reflector" if key in ("f_over_d", "blockage") else key]
+            ttk.Label(parent, text=label).pack(side=tk.LEFT, padx=(0, 4))
+            entry = ttk.Entry(parent, width=6)
             entry.insert(0, default)
             entry.pack(side=tk.LEFT, padx=(0, 12))
             entry.bind("<Return>", lambda _e: self._pattern_changed(), add="+")
             _add_tooltip(entry, tip)
             self.pattern_entries[key] = entry
+        self.ground_pattern_file = ""
+        load = ttk.Button(self._pattern_option_frames["file"], text="Load Pattern...",
+                          command=self._load_ground_pattern_file)
+        load.pack(side=tk.LEFT, padx=(0, 6))
+        _add_tooltip(load, "A measured or manufacturer's pattern of the ground antenna: a text file with the "
+                           "off-axis angle [°] and the gain [dBi or dB] on each line (headers skipped; signed angles "
+                           "allowed, the higher side kept). Its shape is scaled to the station Gmax.")
+        self.ground_pattern_file_var = tk.StringVar(value="no file")
+        ttk.Label(self._pattern_option_frames["file"], textvariable=self.ground_pattern_file_var,
+                  foreground=PALETTE["text_muted"]).pack(side=tk.LEFT)
+        self._show_pattern_options()
         polarisation = ttk.Frame(frame)
         polarisation.pack(fill=tk.X, pady=(4, 0))
         ttk.Label(polarisation, text="Polarisation").pack(side=tk.LEFT, padx=(0, 6))
@@ -5110,7 +5136,7 @@ class LinkBudgetApp:
             pol = self.interference_pol_loss.get().strip() or "0"
             badge = f"⚡ Interferer: {where} · I0 {texts['i0']} dBm/Hz"
             panel = (f"Active at {station}: I0 at the receiver = {texts['i0']} dBm/Hz + ground antenna gain towards it "
-                     f"({calculations.GROUND_PATTERN_NAMES.get(model, model)}, Gmax {peak:.1f} dBi, {source}) "
+                     f"({calculations.ground_pattern_name(model)}, Gmax {peak:.1f} dBi, {source}) "
                      f"- {texts['rejection'] or '0'} dB rejection"
                      + (f" - {pol} dB polarisation" + (" (main lobe only)" if self.interference_pol_main_var.get()
                                                         else "") if pol not in ("0", "0.0") else "")
@@ -5184,9 +5210,42 @@ class LinkBudgetApp:
             overrides[station] = value
         self._interferer_changed()
 
+    def _ground_pattern_base(self) -> str:
+        """The chosen pattern kind: s465, sa509, s1428, aperture, reflector or file."""
+        return dict(GROUND_PATTERN_CHOICES).get(self.ground_pattern_var.get(), "s465")
+
+    def _show_pattern_options(self) -> None:
+        """Show the inputs of the chosen ground antenna pattern."""
+        base = self._ground_pattern_base()
+        shown = {"aperture": ("taper", "floor"), "reflector": ("taper", "reflector"), "file": ("file",)}.get(base, ())
+        for key, frame in self._pattern_option_frames.items():
+            frame.pack_forget()
+        for key in shown:
+            self._pattern_option_frames[key].pack(side=tk.LEFT, padx=(0, 6))
+
+    def _load_ground_pattern_file(self) -> None:
+        path = filedialog.askopenfilename(title="Ground antenna pattern",
+                                          filetypes=[("Text", "*.txt *.csv *.dat"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            calculations.load_ground_pattern_file(os.path.abspath(path))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Ground antenna pattern", str(exc))
+            return
+        self._set_ground_pattern_file(os.path.abspath(path))
+        self._pattern_changed()
+
+    def _set_ground_pattern_file(self, path: str) -> None:
+        self.ground_pattern_file = path or ""
+        self.ground_pattern_file_var.set(os.path.basename(path) if path else "no file")
+
     def _ground_pattern(self) -> tuple[str, float, float]:
-        """(model, edge taper dB, floor dBi) of the ground antenna pattern chosen in the Interferer panel."""
-        model = dict(GROUND_PATTERN_CHOICES).get(self.ground_pattern_var.get(), "s465")
+        """(model, edge taper dB, floor dBi) of the ground antenna pattern chosen in the Interferer panel.
+
+        The model is a key of calculations.ground_pattern_gain_dbi: 'reflector:<f/D>:<blockage m>' and
+        'file:<path>' carry their inputs."""
+        model = self._ground_pattern_base()
         try:
             taper = float(self.pattern_entries["taper"].get().strip() or 10.0)
             floor = float(self.pattern_entries["floor"].get().strip() or -10.0)
@@ -5194,13 +5253,40 @@ class LinkBudgetApp:
             raise ValueError("Ground antenna pattern: the edge taper and the floor must be numbers.") from None
         if not 0.0 <= taper <= 40.0:
             raise ValueError("Ground antenna pattern: the edge taper must be between 0 and 40 dB.")
+        if model == "reflector":
+            try:
+                f_over_d = float(self.pattern_entries["f_over_d"].get().strip().replace(",", ".") or 0.4)
+                blockage = float(self.pattern_entries["blockage"].get().strip().replace(",", ".") or 0.0)
+            except ValueError:
+                raise ValueError("Reflector simulation: f/D and the blockage must be numbers.") from None
+            if not 0.25 < f_over_d <= 2.0:
+                raise ValueError("Reflector simulation: f/D must be above 0.25 and at most 2.")
+            if blockage < 0.0:
+                raise ValueError("Reflector simulation: the blockage cannot be negative.")
+            model = f"reflector:{f_over_d:g}:{blockage:g}"
+        elif model == "file":
+            if not self.ground_pattern_file:
+                raise ValueError("Measured pattern: load the pattern file (Load Pattern...).")
+            model = f"file:{self.ground_pattern_file}"
         return model, taper, floor
 
     def _pattern_changed(self) -> None:
         """The ground antenna pattern (or Gmax) changed: same as any change of the interferer."""
+        self._show_pattern_options()
         try:
-            self._ground_pattern()
-        except ValueError as exc:
+            model, taper, floor = self._ground_pattern()
+            if model.startswith(("reflector", "file:")):  # simulated or read once here (then cached)
+                diameter, freq, peak, _source = self._ground_antenna(self._interferer_station())
+                self.root.config(cursor="watch")
+                self.root.update_idletasks()
+                try:
+                    calculations.ground_pattern_gain_dbi(0.0, peak, diameter, freq, model, taper, floor)
+                finally:
+                    self.root.config(cursor="")
+        except (ValueError, OSError) as exc:
+            if self._ground_pattern_base() == "file" and not self.ground_pattern_file:
+                self._interferer_status()  # the panel says a file is needed
+                return
             messagebox.showerror("Ground antenna pattern", str(exc))
             return
         if hasattr(self, "_gmax_override") and hasattr(self, "interferer_gmax_entry"):
@@ -5217,7 +5303,10 @@ class LinkBudgetApp:
 
         entries = {key: entry.get() for key, entry in self.interferer_entries.items()}
         levels = {key: entry.get() for key, entry in self.interference_entries.items()}
-        model, taper, floor = self._ground_pattern()
+        try:
+            _model, taper, floor = self._ground_pattern()
+        except ValueError:  # e.g. no pattern file yet: keep what is typed
+            taper, floor = 10.0, -10.0
         station = self._interferer_station()
         tle = self._interferer_tle
         return {
@@ -5233,7 +5322,10 @@ class LinkBudgetApp:
             "rejection_db": _num(levels["rejection"]),
             "n0_dbm_hz": _num(levels["n0"]),
             "gmax_dbi": getattr(self, "_gmax_override", {}).get(station),
-            "pattern": model,
+            "pattern": self._ground_pattern_base(),
+            "pattern_file": self.ground_pattern_file or None,
+            "reflector_f_over_d": _num(self.pattern_entries["f_over_d"].get()),
+            "reflector_blockage_m": _num(self.pattern_entries["blockage"].get()),
             "edge_taper_db": taper,
             "floor_dbi": floor,
             "polarisation_loss_db": _num(self.interference_pol_loss.get()) or 0.0,
@@ -5272,7 +5364,9 @@ class LinkBudgetApp:
         model = section.get("pattern", "s465")
         self.ground_pattern_var.set(next((label for label, m in GROUND_PATTERN_CHOICES if m == model),
                                          GROUND_PATTERN_CHOICES[0][0]))
-        for key, name, default in (("taper", "edge_taper_db", 10.0), ("floor", "floor_dbi", -10.0)):
+        self._set_ground_pattern_file(section.get("pattern_file") or "")
+        for key, name, default in (("taper", "edge_taper_db", 10.0), ("floor", "floor_dbi", -10.0),
+                                   ("f_over_d", "reflector_f_over_d", 0.4), ("blockage", "reflector_blockage_m", 0.0)):
             self.pattern_entries[key].delete(0, tk.END)
             self.pattern_entries[key].insert(0, f"{section.get(name, default):g}")
         loss = float(section.get("polarisation_loss_db") or 0.0)
@@ -5282,6 +5376,7 @@ class LinkBudgetApp:
             (label for label, value in INTERFERER_POLARISATIONS if value is not None and value == loss),
             INTERFERER_POLARISATIONS[-1][0]))
         self.interference_pol_main_var.set(bool(section.get("polarisation_main_lobe_only", False)))
+        self._show_pattern_options()
         value = overrides.get(self._interferer_station())
         self.interferer_gmax_entry.set_text("" if value is None else f"{value:g}")
         self._interferer_status()
@@ -5451,7 +5546,8 @@ class LinkBudgetApp:
                                                         which or antenna["model"], taper, floor)
 
         def _model_name(which=None) -> str:
-            return calculations.GROUND_PATTERN_NAMES.get(which or antenna["model"], "S.465").removeprefix("ITU-R ")
+            name = calculations.ground_pattern_name(which or antenna["model"]).removeprefix("ITU-R ")
+            return name.split(" (")[0] if name.startswith(("reflector", "measured")) else name
 
         def _region(angle: float) -> str:
             if angle < _main_edge():
@@ -5459,6 +5555,8 @@ class LinkBudgetApp:
             if antenna["model"] == "aperture":
                 return "floor" if float(_gain(angle)) <= floor + 0.01 else "side lobes"
             back = calculations.ground_pattern_back_deg(antenna["model"], diameter, freq)
+            if back is None:
+                return "side lobes" if angle < 90.0 else "behind the dish"
             return "side lobes" if angle < back else f"far lobes ({float(_gain(angle)):g} dBi)"
 
         popup = tk.Toplevel(self.root)
@@ -5472,7 +5570,8 @@ class LinkBudgetApp:
                         "the far lobes of a real dish are higher).")
             else:
                 validity = calculations.ground_pattern_validity(antenna["model"], diameter, freq)
-                note = f" Pattern {_model_name()}" + (f": {validity}" if validity else ".")
+                note = (f" Pattern {calculations.ground_pattern_name(antenna['model'])}"
+                    + (f": {validity}" if validity else "."))
             text = (f"{satellite_name} over {name}, {pass_label} ({start:%H:%M}–{end:%H:%M} UTC). Cone: ground "
                     f"antenna beam (half-angle {half_width:.2f}°).")
             if interferer is None:  # the gain pattern only matters towards an interferer
@@ -5652,12 +5751,21 @@ class LinkBudgetApp:
         ttk.Label(gain_row, text="Pattern").pack(side=tk.LEFT, padx=(24, 6))
         pattern_choice = ttk.Combobox(gain_row, state="readonly", width=32,
                                       values=[label for label, _m in GROUND_PATTERN_CHOICES])
-        pattern_choice.set(next(label for label, m in GROUND_PATTERN_CHOICES if m == antenna["model"]))
+        pattern_choice.set(self.ground_pattern_var.get())
         pattern_choice.pack(side=tk.LEFT)
 
         def _pattern_chosen(_event=None) -> None:
-            antenna["model"] = dict(GROUND_PATTERN_CHOICES)[pattern_choice.get()]
+            previous = self.ground_pattern_var.get()
             self.ground_pattern_var.set(pattern_choice.get())  # the same choice in the Interferer panel
+            self._show_pattern_options()
+            try:
+                antenna["model"] = self._ground_pattern()[0]
+            except ValueError as exc:
+                messagebox.showerror("Ground antenna pattern", f"{exc}\nSet it in the Interferer panel.", parent=popup)
+                self.ground_pattern_var.set(previous)
+                self._show_pattern_options()
+                pattern_choice.set(previous)
+                return
             header.config(text=_header_text())
             _draw_inset()
             _update()

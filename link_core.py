@@ -173,7 +173,7 @@ class Interference:
     def pattern_label(self) -> str:
         if self.pattern_model == "aperture":
             return f"circular aperture, {self.edge_taper_db:g} dB edge taper, floor {self.floor_dbi:g} dBi"
-        return calculations.GROUND_PATTERN_NAMES.get(self.pattern_model, "ITU-R S.465-6")
+        return calculations.ground_pattern_name(self.pattern_model)
 
 
 def interference_degradation_db(i0_rx_dbm_hz, tsys_k) -> np.ndarray:

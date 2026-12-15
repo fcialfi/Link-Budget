@@ -986,10 +986,161 @@ def s1428_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_g
     return np.minimum(np.select(conditions, values, default), peak_gain_dbi)
 
 
-GROUND_PATTERNS = ("s465", "sa509", "s1428", "aperture")
+_REFLECTOR_CACHE: dict = {}
+
+
+def reflector_po_pattern(diameter_m: float, freq_ghz: float, f_over_d: float = 0.4, edge_taper_db: float = 10.0,
+                         blockage_m: float = 0.0, feed_back_db: float = -30.0) -> tuple[np.ndarray, np.ndarray]:
+    """(off-axis angles deg, gain dBi) of a prime-focus paraboloid by physical optics.
+
+    The feed (at the focus, looking at the dish) has a cos^q(ψ) pattern, q giving ``edge_taper_db`` at the rim
+    with the space attenuation, -``feed_back_db`` dB behind it, polarised as Ludwig's third definition. The
+    currents 2 n × H induced on the dish radiate the main lobe, the side lobes with their nulls, the rim
+    diffraction and the back lobe; the feed's own radiation is added (the spillover past the rim; behind the dish
+    the dish currents cancel it). The centre of the dish (``blockage_m`` across) is shadowed by the feed. The
+    surface integral is done ring by ring, the azimuth through Bessel functions (the currents have a few
+    azimuthal harmonics), for the E- and H-plane cuts, whose powers are averaged. Left out: struts, radome,
+    surface errors, the ground; right at 180° the rim caustic of physical optics overstates the back lobe.
+    """
+    from scipy.special import jv
+
+    key = tuple(round(float(v), 6) for v in (diameter_m, freq_ghz, f_over_d, edge_taper_db, blockage_m, feed_back_db))
+    if key in _REFLECTOR_CACHE:
+        return _REFLECTOR_CACHE[key]
+    if not 0.25 < f_over_d <= 2.0:
+        raise ValueError("Reflector: f/D must be above 0.25 and at most 2.")
+    if not 0.0 <= blockage_m < diameter_m / 2:
+        raise ValueError("Reflector: the blockage must be less than half the diameter.")
+    lam = _SPEED_OF_LIGHT / (freq_ghz * 1e9)
+    k = 2 * math.pi / lam
+    a = diameter_m / 2.0
+    f = f_over_d * diameter_m
+    psi0 = 2 * math.atan(a / (2 * f))
+    q = max(0.0, (-edge_taper_db / 20 * math.log(10) - 2 * math.log(math.cos(psi0 / 2))) / math.log(math.cos(psi0)))
+    back = 10 ** (feed_back_db / 20)
+
+    def feed(psi):
+        c = np.cos(psi)
+        return np.where(c > 0, np.maximum(np.abs(c) ** q, back), back)
+
+    def co_pol(psi, phi):  # Ludwig 3 (x polarisation) of the feed looking along -z, in the dish frame
+        s_, c_ = np.sin(psi), np.cos(psi)
+        return np.stack([1 - (1 - c_) * np.cos(phi) ** 2, -(1 - c_) * np.sin(phi) * np.cos(phi), s_ * np.cos(phi)])
+
+    nodes, weights = np.polynomial.legendre.leggauss(2000)
+    psis = (nodes + 1) * math.pi / 2
+    p_feed = 2 * math.pi * np.sum(feed(psis) ** 2 * np.sin(psis) * weights * math.pi / 2)
+    d_l = diameter_m / lam
+    nodes, weights = np.polynomial.legendre.leggauss(int(4 * d_l) + 60)
+    r0 = blockage_m / 2.0
+    rho = r0 + (nodes + 1) / 2 * (a - r0)
+    weights = weights * (a - r0) / 2
+    n_phi, harmonics = 32, 6
+    phi = np.arange(n_phi) * 2 * math.pi / n_phi
+    rr, pp = np.meshgrid(rho, phi, indexing="ij")
+    psi = 2 * np.arctan(rr / (2 * f))
+    z = rho ** 2 / (4 * f)
+    dist = f + z
+    k_hat = np.stack([np.sin(psi) * np.cos(pp), np.sin(psi) * np.sin(pp), -np.cos(psi)])
+    normal = np.stack([-rr * np.cos(pp) / (2 * f), -rr * np.sin(pp) / (2 * f), np.ones_like(rr)])  # n dS / dρ dφ ρ
+    e = co_pol(psi, pp)
+    current = k_hat * np.sum(normal * e, 0) - e * np.sum(normal * k_hat, 0)  # n × (k × e)
+    current = current * feed(psi) / (f + rr ** 2 / (4 * f)) * rr
+    coefficients = {m: np.mean(current * np.exp(-1j * m * pp), axis=2) for m in range(-harmonics, harmonics + 1)}
+    beam = 70.0 / d_l
+    theta = np.unique(np.concatenate([np.arange(0.0, min(30.0, 12 * beam), beam / 20),
+                                      np.arange(0.0, 30.0, min(beam / 4, 0.5)), np.arange(30.0, 180.01, 0.25)]))
+    th = np.radians(theta)
+    powers = []
+    for cut in (0.0, math.pi / 2):
+        arg = k * rho[:, None] * np.sin(th)[None]
+        phase = np.exp(1j * k * (np.cos(th)[None] * z[:, None] - dist[:, None])) * weights[:, None]
+        integral = np.zeros((3, th.size), complex)
+        for m in range(-harmonics, harmonics + 1):
+            integral += (coefficients[m] @ (jv(m, arg) * phase)) * (2 * math.pi * 1j ** m * np.exp(1j * m * cut))
+        r_hat = np.stack([np.sin(th) * math.cos(cut), np.sin(th) * math.sin(cut), np.cos(th)])
+        field = -1j * k / (2 * math.pi) * (integral - r_hat * np.sum(r_hat * integral, 0))
+        psi_d = np.arccos(np.clip(-r_hat[2], -1.0, 1.0))
+        field = field + feed(psi_d) * co_pol(psi_d, np.arctan2(r_hat[1], r_hat[0])) * np.exp(1j * k * f * np.cos(th))
+        powers.append(4 * math.pi * np.sum(np.abs(field) ** 2, 0) / p_feed)
+    result = theta, 10 * np.log10(np.maximum(np.mean(powers, 0), 1e-30))
+    _REFLECTOR_CACHE[key] = result
+    return result
+
+
+_PATTERN_FILES: dict = {}
+
+
+def load_ground_pattern_file(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """(off-axis angles deg, gain dB relative to the peak) of a measured ground antenna pattern.
+
+    A text file with an angle (deg) and a gain (dBi or dB) per line, separated by spaces, tabs, commas or
+    semicolons; lines that do not start with two numbers (headers, comments) are skipped. Angles may be signed
+    (both sides of the axis): the higher gain of the two sides is kept at each angle. The peak is the highest
+    gain; beyond the last angle the last gain holds.
+    """
+    stamp = os.path.getmtime(path)
+    cached = _PATTERN_FILES.get(path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    rows = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = [p for p in re.split(r"[\s,;]+", line.strip()) if p]
+            try:
+                rows.append((abs(float(parts[0])), float(parts[1])))
+            except (ValueError, IndexError):
+                continue
+    if len(rows) < 3:
+        raise ValueError(f"{os.path.basename(path)}: fewer than three lines of angle and gain.")
+    angles = np.array([r[0] for r in rows])
+    gains = np.array([r[1] for r in rows])
+    unique = np.unique(angles)
+    best = np.array([gains[angles == u].max() for u in unique])
+    if unique[0] > 1.0:
+        raise ValueError(f"{os.path.basename(path)}: the pattern must start within 1° of the axis.")
+    if unique[-1] > 180.0:
+        raise ValueError(f"{os.path.basename(path)}: angles must be within ±180°.")
+    table = unique, best - best.max()
+    _PATTERN_FILES[path] = (stamp, table)
+    return table
+
+
+def _parse_pattern_model(model: str) -> tuple[str, list]:
+    """'file:<path>' -> ('file', [path]); 'reflector:<f/D>:<blockage m>' -> ('reflector', [f/D, blockage])."""
+    if model.startswith("file:"):
+        return "file", [model[5:]]
+    if model.startswith("reflector"):
+        parts = model.split(":")
+        return "reflector", [float(parts[1]) if len(parts) > 1 else 0.4, float(parts[2]) if len(parts) > 2 else 0.0]
+    return model, []
+
+
+def _table_pattern(model: str, peak_gain_dbi: float, diameter_m: float, freq_ghz: float, edge_taper_db: float):
+    """(angles, gain dBi) of a file or reflector pattern, scaled to the station Gmax."""
+    kind, args = _parse_pattern_model(model)
+    if kind == "file":
+        angles, relative = load_ground_pattern_file(args[0])
+    else:
+        angles, gain = reflector_po_pattern(diameter_m, freq_ghz, args[0], edge_taper_db, args[1])
+        relative = gain - gain[0]
+    return angles, peak_gain_dbi + relative
+
+
+GROUND_PATTERNS = ("s465", "sa509", "s1428", "aperture", "reflector", "file")
 GROUND_PATTERN_NAMES = {
     "s465": "ITU-R S.465-6", "sa509": "ITU-R SA.509-3", "s1428": "ITU-R S.1428-1", "aperture": "circular aperture",
 }
+
+
+def ground_pattern_name(model: str) -> str:
+    """Name of a ground antenna pattern, for labels and reports."""
+    kind, args = _parse_pattern_model(model)
+    if kind == "file":
+        return f"measured ({os.path.basename(args[0])})"
+    if kind == "reflector":
+        return f"reflector PO (f/D {args[0]:g}" + (f", {args[1]:g} m blockage)" if args[1] else ")")
+    return GROUND_PATTERN_NAMES.get(kind, kind)
 
 
 def ground_pattern_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: float, freq_ghz: float,
@@ -997,6 +1148,10 @@ def ground_pattern_gain_dbi(off_axis_deg, peak_gain_dbi: float, diameter_m: floa
     """Ground antenna gain (dBi) off its axis: an ITU-R reference pattern or the theoretical circular aperture."""
     if model == "aperture":
         return aperture_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz, edge_taper_db, floor_dbi)
+    if model.startswith(("file:", "reflector")):
+        angles, gains = _table_pattern(model, peak_gain_dbi, diameter_m, freq_ghz, edge_taper_db)
+        phi = np.minimum(np.abs(np.asarray(off_axis_deg, dtype=float)), 180.0)
+        return np.interp(phi, angles, gains)
     if model == "sa509":
         return sa509_gain_dbi(off_axis_deg, peak_gain_dbi, diameter_m, freq_ghz)
     if model == "s1428":
@@ -1010,6 +1165,10 @@ def ground_pattern_main_lobe_edge_deg(peak_gain_dbi: float, diameter_m: float, f
     for the aperture."""
     if model == "aperture":
         return aperture_first_null_deg(diameter_m, freq_ghz, edge_taper_db)
+    if model.startswith(("file:", "reflector")):  # the first minimum after the peak
+        angles, gains = _table_pattern(model, peak_gain_dbi, diameter_m, freq_ghz, edge_taper_db)
+        rising = np.flatnonzero((gains[1:-1] < gains[:-2]) & (gains[1:-1] <= gains[2:]))
+        return float(angles[rising[0] + 1]) if rising.size else float(angles[-1])
     if model == "sa509":
         return float(sa509_angles_deg(peak_gain_dbi, diameter_m, freq_ghz)[1])
     if model == "s1428":
@@ -1018,8 +1177,9 @@ def ground_pattern_main_lobe_edge_deg(peak_gain_dbi: float, diameter_m: float, f
 
 
 def ground_pattern_back_deg(model: str, diameter_m: float, freq_ghz: float) -> Optional[float]:
-    """Angle (deg) from which the pattern is at its far (spillover / back) levels; None for the aperture."""
-    if model == "aperture":
+    """Angle (deg) from which the pattern is at its far (spillover / back) levels; None for the aperture, a file
+    and the reflector simulation."""
+    if model == "aperture" or model.startswith(("file:", "reflector")):
         return None
     if model == "s1428":
         return 34.1 if _d_over_lambda(diameter_m, freq_ghz) > 100.0 else 33.1
@@ -1030,6 +1190,9 @@ def ground_pattern_validity(model: str, diameter_m: float, freq_ghz: float) -> s
     """Where the chosen reference pattern is outside its specified range (empty when inside)."""
     d = _d_over_lambda(diameter_m, freq_ghz)
     notes = []
+    if model.startswith("reflector"):
+        return ("Prime-focus physical optics: struts, radome, surface errors and the ground left out; a "
+                "Cassegrain dish has other far lobes.")
     if model == "s465" and not 2.0 <= freq_ghz <= 31.0:
         notes.append("S.465 is specified for 2–31 GHz")
     if model == "sa509":
